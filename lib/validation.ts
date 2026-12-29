@@ -179,8 +179,6 @@ export const reviewSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("recurring"), recurringId: text(60) }),
   z.object({ action: z.literal("transfer") }),
   z.object({ action: z.literal("ignore") }),
-  z.object({ action: z.literal("same"), otherId: text(60) }),
-  z.object({ action: z.literal("different"), otherId: text(60) }),
 ]);
 
 export const importSchema = z.object({
@@ -233,3 +231,21 @@ export const receiptReadSchema = z.union([
       .regex(/^[A-Za-z0-9+/]+=*$/),
   }),
 ]);
+
+const pairAnswer = <T extends string>(action: T) =>
+  z.object({ action: z.literal(action), keepId: text(60), otherId: text(60) });
+
+export const claritySchema = z.discriminatedUnion("action", [
+  pairAnswer("merge"),
+  pairAnswer("transfer"),
+  pairAnswer("different"),
+  z.object({ action: z.literal("restore"), id: text(60) }),
+  z.object({ action: z.literal("rename"), id: text(60), name: text(120) }),
+]);
+
+export const classifySchema = z.object({
+  items: z
+    .array(z.object({ movementId: text(60), category: text(80) }))
+    .min(1)
+    .max(200),
+});

@@ -108,5 +108,15 @@ No se leen extractos en foto, PDF escaneados ni Excel con contraseña.
 ### Todo se complementa
 
 - **Mi lista y el banco:** al coincidir queda una transacción con el valor y la fecha del banco, y el nombre y la categoría de la lista (`absorb` en `lib/ingest/store.ts`). No importa cuál llegó primero.
-- **Parecidos:** si el valor o la fecha no son exactos, **Movimientos** pregunta "¿Es el mismo?" (`lib/ingest/similar.ts`). Nunca se unen solos, y un "no" se recuerda. También sirve para lo escrito a mano.
 - **Facturas y recibos:** PDF o foto, hasta 4 MB cada uno y 150 MB por persona, guardados en la tabla `Receipt`. El enlace con el pago se calcula al leer (`lib/receipts/match.ts`): solo es automático si hay un único pago con el mismo valor a 3 días o menos. Si hay duda, la persona elige.
+
+## Claridad: repetidos y movimientos sin identificar
+
+`lib/clarity` revisa todos los registros recientes entre sí: banco, listas, lo escrito a mano y los recurrentes automáticos.
+
+- **Por aclarar** (`duplicates.ts`): propone repetidos, traslados entre cuentas propias y posibles cobros dobles. Nunca une solo, y un "no" se recuerda en `notSame`.
+- **Cobro doble:** la plata sí salió dos veces, así que las dos cuentan. Solo se avisa.
+- **Repetidos:** muestra lo que se descartó, con cuál se quedó, y permite devolverlo.
+- **Propuestas** (`suggest.ts`): sueldo por su valor con la TRM del día, valores poco comunes ya vistos y transferencias iguales que siempre fueron lo mismo.
+- **Identificar con IA** (`identify.ts`): opcional. Solo comercios con nombre, solo categorías que existen, y la persona confirma.
+- **Claridad del mes:** total que entra y sale, y qué parte está identificada.

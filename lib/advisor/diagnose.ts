@@ -34,6 +34,8 @@ export interface DiagnoseInput {
   /** Pagos programados sin marcar. `days` es negativo si ya vencieron. */
   payments: { description: string; amount: number; days: number }[];
   staleMailboxes: string[];
+  /** Posibles repetidos que suman de más hasta que la persona responda. */
+  repeated: { count: number; amount: number };
   /** Parte del mes que ya pasó, de 0 a 1. */
   monthProgress: number;
 }
@@ -363,6 +365,16 @@ export function diagnose(input: DiagnoseInput) {
       detail: `Para cumplirlas a tiempo necesitas ${formatCop(needed)} al mes y tu plan separa ${formatCop(input.plan.invest)}.`,
       action: `Mueve la fecha de alguna o deja solo la más importante: ${late.map((g) => g.name).join(", ")}.`,
       amount: needed - input.plan.invest,
+    });
+
+  if (input.repeated.count)
+    add({
+      id: "repeated",
+      level: "high",
+      title: `${plural(input.repeated.count, "registro puede estar repetido", "registros pueden estar repetidos")}`,
+      detail: `Suman ${formatCop(input.repeated.amount)}. Hasta que respondas, tus totales pueden estar inflados.`,
+      action: 'Responde "¿Es el mismo?" en Movimientos.',
+      amount: input.repeated.amount,
     });
 
   if (input.staleMailboxes.length)

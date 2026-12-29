@@ -1,3 +1,4 @@
+import { getClarity } from "@/lib/clarity/load";
 import { db } from "@/lib/db";
 import { bucketOf, minWage, planMonth, type Bucket } from "@/lib/income";
 import { isRecurringInMonth } from "@/lib/ingest/reconcile";
@@ -118,6 +119,8 @@ export async function getAdvisorData(userId: string) {
     }),
   ]);
 
+  const clarity = await getClarity(userId, { suggest: false });
+  const repeated = clarity.pairs.filter((p) => p.kind === "same");
   const linked = await db.transactions.findMany({
     where: {
       userId,
@@ -270,7 +273,12 @@ export async function getAdvisorData(userId: string) {
     debts: debtViews,
     plan,
     recurring: activeRecurring,
+    clarity,
     diagnosis: diagnose({
+      repeated: {
+        count: repeated.length,
+        amount: repeated.reduce((sum, p) => sum + p.other.amount, 0),
+      },
       months,
       debts: debtViews,
       plan,

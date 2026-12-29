@@ -20,6 +20,8 @@ export interface MovementRow {
   category?: string | null;
   /** Nombre que la persona le dio en su lista. */
   note?: string | null;
+  /** La persona ya dijo que no son el mismo. */
+  notSame?: string[];
   /** Está unido a una transacción escrita a mano. */
   typed?: boolean;
 }
@@ -81,6 +83,9 @@ const isList = (m: { fileKind?: string | null }) => m.fileKind === "list";
 const gap = (a: Date, b: Date) => Math.abs(a.getTime() - b.getTime());
 const sameAmount = (a: number, b: number) => Math.abs(a - b) < 0.01;
 
+const apart = (a: MovementRow, b: MovementRow) =>
+  !!a.notSame?.includes(b.id) || !!b.notSame?.includes(a.id);
+
 export const isRecurringInMonth = (
   r: Pick<RecurringRow, "isActive" | "startMonth" | "endMonth">,
   month: string,
@@ -130,6 +135,7 @@ export function planReconciliation(input: ReconcileInput): Decision[] {
       .filter(
         (m) =>
           m.id !== from.id &&
+          !apart(m, from) &&
           !paired.has(m.id) &&
           sameAmount(m.amount, from.amount) &&
           // Un archivo no trae la hora: basta con que sea el mismo día
@@ -165,6 +171,7 @@ export function planReconciliation(input: ReconcileInput): Decision[] {
       .filter(
         (m) =>
           m.id !== row.id &&
+          !apart(m, row) &&
           m.fileId !== row.fileId &&
           m.direction === row.direction &&
           m.status !== "duplicate" &&
@@ -259,6 +266,7 @@ export function planReconciliation(input: ReconcileInput): Decision[] {
         (m) =>
           m.source !== "pse" &&
           !paired.has(m.id) &&
+          !apart(m, pse) &&
           !!pse.reference &&
           m.reference === pse.reference,
       ) ??
