@@ -20,6 +20,11 @@ model Transactions {
   toAccountId                                         String?
   BankAccount_Transactions_fromAccountIdToBankAccount BankAccount? @relation("Transactions_fromAccountIdToBankAccount", fields: [fromAccountId], references: [id])
   BankAccount_Transactions_toAccountIdToBankAccount   BankAccount? @relation("Transactions_toAccountIdToBankAccount", fields: [toAccountId], references: [id])
+  externalId                                          String? // clave de idempotencia: "rec:<id>:<mes>" o "mov:<id>"
+  verified                                            Boolean      @default(false) // confirmada por un correo del banco
+
+  @@unique([userId, externalId])
+  @@index([userId, date])
 }
 
 model ListPaymentSchedule {
@@ -115,6 +120,10 @@ model RecurringTransaction {
   dayOfMonth    Int       @default(1)
   isActive      Boolean   @default(true)
   lastAppliedAt DateTime?
+  lastAppliedMonth String? // "YYYY-MM"
+  startMonth    String? // "YYYY-MM", vacío = sin límite
+  endMonth      String? // "YYYY-MM", vacío = sin límite
+  matchText     String? // texto que identifica el pago en el correo del banco
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
@@ -142,4 +151,84 @@ model Category {
   @@index([userId, type])
   @@index([isDefault])
   @@index([slug, isDefault])
+}
+
+model ImportedMovement {
+  id            String   @id @default(uuid())
+  userId        String
+  externalId    String
+  source        String // davivienda | nequi | pse
+  direction     String // in | out
+  amount        Decimal  @db.Decimal(14, 2)
+  kind          String
+  merchant      String   @default("")
+  reference     String? // CUS
+  selfTransfer  Boolean  @default(false)
+  occurredAt    DateTime
+  status        String   @default("pending") // pending | imported | transfer | duplicate | ignored
+  transactionId String?
+  pairId        String? // el otro correo del mismo movimiento
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([userId, externalId])
+  @@index([userId, status])
+  @@index([userId, occurredAt])
+}
+
+model MerchantRule {
+  id        String   @id @default(uuid())
+  userId    String
+  merchant  String
+  category  String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, merchant])
+}
+
+model IngestToken {
+  userId     String    @id
+  tokenHash  String    @unique
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime?
+  unreadable Int       @default(0) // correos sin leer en la última sincronización
+}
+
+model IncomeProfile {
+  userId             String   @id
+  usdPerPayment      Decimal  @default(0) @db.Decimal(12, 2)
+  payWeekday         Int      @default(5) // 0 domingo ... 5 viernes
+  spreadPct          Decimal  @default(5) @db.Decimal(5, 2)
+  autoSpread         Boolean  @default(true)
+  fixedFee           Decimal  @default(3500) @db.Decimal(12, 2)
+  pilaEnabled        Boolean  @default(true)
+  pilaRate           Decimal  @default(28.5) @db.Decimal(5, 2)
+  fixedPct           Decimal  @default(70) @db.Decimal(5, 2)
+  funPct             Decimal  @default(20) @db.Decimal(5, 2)
+  investPct          Decimal  @default(10) @db.Decimal(5, 2)
+  autoApplyRecurring Boolean  @default(true)
+  buckets            Json     @default("{}")
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+}
+
+model UsdEvent {
+  id         String   @id @default(uuid())
+  userId     String
+  externalId String
+  kind       String // payment (USD) | withdrawal (COP)
+  amount     Decimal  @db.Decimal(14, 2)
+  occurredAt DateTime
+  createdAt  DateTime @default(now())
+
+  @@unique([userId, externalId])
+  @@index([userId, occurredAt])
+}
+
+model ExchangeRate {
+  validFrom String   @id // "YYYY-MM-DD"
+  validTo   String
+  value     Decimal  @db.Decimal(10, 2)
+  createdAt DateTime @default(now())
 }

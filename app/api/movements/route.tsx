@@ -1,0 +1,62 @@
+import { NextResponse } from "next/server";
+import { auth } from "@clerk/nextjs/server";
+import { db } from "@/lib/db";
+import { errorResponse, unauthorized } from "@/lib/http";
+import { isGenericMerchant } from "@/lib/ingest/parse";
+
+export const dynamic = "force-dynamic";
+
+export async function GET() {
+  try {
+    const { userId } = auth();
+    if (!userId) return unauthorized();
+
+    const since = new Date(Date.now() - 90 * 86_400_000);
+    const [rows, token] = await Promise.all([
+      db.importedMovement.findMany({
+        where: {
+          userId,
+          status: { not: "duplicate" },
+          OR: [{ status: "pending" }, { occurredAt: { gte: since } }],
+        },
+        orderBy: { occurredAt: "desc" },
+        take: 500,
+      }),
+      db.ingestToken.findUnique({ where: { userId } }),
+    ]);
+    const linked = await db.transactions.findMany({
+      where: {
+        userId,
+        id: { in: rows.flatMap((r) => r.transactionId ?? []) },
+      },
+      select: { id: true, category: true },
+    });
+    const categoryOf = new Map(linked.map((t) => [t.id, t.category]));
+
+    return NextResponse.json({
+      movements: rows.map((r) => ({
+        id: r.id,
+        source: r.source,
+        direction: r.direction,
+        amount: Number(r.amount),
+        kind: r.kind,
+        merchant: r.merchant,
+        remembers: r.direction === "out" && !isGenericMerchant(r.merchant),
+        occurredAt: r.occurredAt,
+        status: r.status,
+        category: r.transactionId
+          ? (categoryOf.get(r.transactionId) ?? null)
+          : null,
+      })),
+      connection: token
+        ? {
+            createdAt: token.createdAt,
+            lastUsedAt: token.lastUsedAt,
+            unreadable: token.unreadable,
+          }
+        : null,
+    });
+  } catch (e) {
+    return errorResponse("MOVEMENTS_GET", e);
+  }
+}

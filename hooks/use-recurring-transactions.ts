@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@clerk/nextjs";
+import { monthKey } from "@/lib/period";
 import { transactionKeys } from "./use-transactions";
 
 export interface RecurringTransaction {
@@ -11,6 +12,10 @@ export interface RecurringTransaction {
   dayOfMonth: number;
   isActive: boolean;
   lastAppliedAt: string | null;
+  lastAppliedMonth: string | null;
+  startMonth: string | null;
+  endMonth: string | null;
+  matchText: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -20,6 +25,9 @@ type RecurringInput = {
   amount: string;
   category: string;
   dayOfMonth: number;
+  startMonth?: string | null;
+  endMonth?: string | null;
+  matchText?: string | null;
 };
 
 export const recurringKeys = {
@@ -67,6 +75,18 @@ const api = {
     if (!res.ok) throw new Error("Failed to delete recurring transaction");
   },
 
+  import: async (
+    items: unknown,
+  ): Promise<{ created: number; updated: number }> => {
+    const res = await fetch("/api/recurring-transactions/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items }),
+    });
+    if (!res.ok) throw new Error("Failed to import recurring transactions");
+    return res.json();
+  },
+
   apply: async (month: number, year: number): Promise<{ created: number }> => {
     const res = await fetch("/api/recurring-transactions/apply", {
       method: "POST",
@@ -111,6 +131,15 @@ export function useCreateRecurring() {
         (old) => (old ? [...old, newItem] : [newItem]),
       );
     },
+  });
+}
+
+export function useImportRecurring() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: api.import,
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: recurringKeys.list() }),
   });
 }
 
@@ -171,12 +200,17 @@ export function useApplyOneRecurring() {
   });
 }
 
+/** Vigente en el mes según sus meses de inicio y fin. */
+export const isActiveIn = (r: RecurringTransaction, month: string) =>
+  r.isActive &&
+  (!r.startMonth || r.startMonth <= month) &&
+  (!r.endMonth || month <= r.endMonth);
+
+export const isPendingIn = (r: RecurringTransaction, month: string) =>
+  isActiveIn(r, month) && r.lastAppliedMonth !== month;
+
 export function usePendingRecurring(month: number, year: number) {
   const { data: recurring = [] } = useRecurringTransactions();
-  return recurring.filter((r) => {
-    if (!r.isActive) return false;
-    if (!r.lastAppliedAt) return true;
-    const last = new Date(r.lastAppliedAt);
-    return last.getMonth() + 1 !== month || last.getFullYear() !== year;
-  });
+  const key = monthKey(year, month);
+  return recurring.filter((r) => isPendingIn(r, key));
 }

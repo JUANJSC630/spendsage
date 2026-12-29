@@ -1,0 +1,322 @@
+import type { Prisma } from "@prisma/client";
+import { db } from "@/lib/db";
+import { recurringExternalId } from "@/lib/recurring";
+import { parseMonthKey, monthRange } from "@/lib/period";
+import {
+  normalizeText,
+  parseEmail,
+  type EmailMessage,
+  type ParsedMovement,
+  type ParsedUsdEvent,
+} from "./parse";
+import { planReconciliation } from "./reconcile";
+
+type Client = Prisma.TransactionClient;
+
+const WINDOW_DAYS = 60;
+export const INCOME_CATEGORY = "ingreso_freelance";
+
+export const movementExternalId = (id: string) => `mov:${id}`;
+export const adoptedExternalId = (id: string) => `man:${id}`;
+
+const describe = (m: { merchant: string; kind: string }) =>
+  (m.merchant || m.kind).slice(0, 200);
+
+/** Una sola conciliación a la vez por persona. */
+export const lockUser = (tx: Client, userId: string) =>
+  tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}))`;
+
+/** Lee los correos, guarda lo nuevo y concilia. Repetir el envío no duplica nada. */
+export async function ingestEmails(userId: string, messages: EmailMessage[]) {
+  const movements: ParsedMovement[] = [];
+  const events: ParsedUsdEvent[] = [];
+  let unreadable = 0;
+  for (const message of messages) {
+    const parsed = parseEmail(message);
+    if (parsed.type === "movement") movements.push(parsed);
+    else if (parsed.type === "usd") events.push(parsed);
+    else if (parsed.type === "unreadable") unreadable++;
+  }
+
+  return db.$transaction(
+    async (tx) => {
+      await lockUser(tx, userId);
+      const usd = await tx.usdEvent.createMany({
+        data: events.map(({ type: _type, ...e }) => ({ ...e, userId })),
+        skipDuplicates: true,
+      });
+      const created = await tx.importedMovement.createMany({
+        data: movements.map(({ type: _type, ...m }) => ({ ...m, userId })),
+        skipDuplicates: true,
+      });
+      const reconciled = await reconcile(tx, userId);
+      return {
+        received: messages.length,
+        movements: created.count,
+        usdEvents: usd.count,
+        unreadable,
+        reconciled,
+      };
+    },
+    { timeout: 30_000 },
+  );
+}
+
+/** Aplica las decisiones de `planReconciliation`. Requiere `lockUser` en la misma transacción. */
+export async function reconcile(tx: Client, userId: string) {
+  const oldest = await tx.importedMovement.findFirst({
+    where: { userId, status: "pending" },
+    orderBy: { occurredAt: "asc" },
+    select: { occurredAt: true },
+  });
+  if (!oldest) return 0;
+  const since = new Date(
+    Math.min(
+      oldest.occurredAt.getTime() - 7 * 86_400_000,
+      Date.now() - WINDOW_DAYS * 86_400_000,
+    ),
+  );
+
+  const [movements, withdrawals, recurring, rules, manual, confirmed, income] =
+    await Promise.all([
+      tx.importedMovement.findMany({
+        where: { userId, occurredAt: { gte: since } },
+      }),
+      tx.usdEvent.findMany({
+        where: { userId, kind: "withdrawal", occurredAt: { gte: since } },
+        orderBy: { occurredAt: "asc" },
+      }),
+      tx.recurringTransaction.findMany({ where: { userId } }),
+      tx.merchantRule.findMany({ where: { userId } }),
+      tx.transactions.findMany({
+        where: { userId, externalId: null, date: { gte: since } },
+        orderBy: { date: "asc" },
+      }),
+      tx.transactions.findMany({
+        where: { userId, verified: true, externalId: { startsWith: "rec:" } },
+        select: { externalId: true },
+      }),
+      tx.category.findMany({
+        where: { OR: [{ userId }, { isDefault: true }], type: "income" },
+        select: { slug: true },
+      }),
+    ]);
+
+  const incomeSlugs = new Set(income.map((c) => c.slug));
+  const decisions = planReconciliation({
+    movements: movements.map((m) => ({ ...m, amount: Number(m.amount) })),
+    withdrawals: withdrawals.map((w) => ({
+      amount: Number(w.amount),
+      occurredAt: w.occurredAt,
+    })),
+    recurring: recurring.map((r) => ({ ...r, amount: Number(r.amount) })),
+    rules: new Map(rules.map((r) => [r.merchant, r.category])),
+    manual: manual.map((t) => ({
+      id: t.id,
+      amount: Number(t.amount),
+      date: t.date,
+      income: incomeSlugs.has(t.category),
+    })),
+    settled: new Set(
+      confirmed.map((t) => (t.externalId ?? "").slice("rec:".length)),
+    ),
+    incomeCategory: INCOME_CATEGORY,
+  });
+
+  const movementById = new Map(movements.map((m) => [m.id, m]));
+  const recurringById = new Map(recurring.map((r) => [r.id, r]));
+
+  for (const d of decisions) {
+    const movement = movementById.get(d.movementId);
+    if (!movement) continue;
+    const close = (data: Prisma.ImportedMovementUpdateInput) =>
+      tx.importedMovement.update({ where: { id: movement.id }, data });
+
+    if (d.type === "pair") {
+      await close({ status: d.status, pairId: d.withId });
+      await tx.importedMovement.update({
+        where: { id: d.withId },
+        data: { pairId: movement.id },
+      });
+    } else if (d.type === "transfer") {
+      await close({ status: "transfer" });
+    } else if (d.type === "manual") {
+      await tx.transactions.update({
+        where: { id: d.transactionId },
+        data: { verified: true, externalId: adoptedExternalId(movement.id) },
+      });
+      await close({ status: "imported", transactionId: d.transactionId });
+    } else if (d.type === "import") {
+      const created = await importMovement(tx, userId, movement, d.category);
+      await close({ status: "imported", transactionId: created.id });
+    } else {
+      const item = recurringById.get(d.recurringId);
+      if (!item) continue;
+      const id = await confirmRecurring(tx, userId, item, d.month, movement);
+      await close({ status: "imported", transactionId: id });
+    }
+  }
+  return decisions.length;
+}
+
+type MovementData = Prisma.ImportedMovementGetPayload<object>;
+type RecurringData = Prisma.RecurringTransactionGetPayload<object>;
+
+/** Crea la transacción de un movimiento o, si ya existe, cambia su categoría. */
+export const importMovement = (
+  tx: Client,
+  userId: string,
+  movement: MovementData,
+  category: string,
+) => {
+  const externalId = movementExternalId(movement.id);
+  return tx.transactions.upsert({
+    where: { userId_externalId: { userId, externalId } },
+    update: { category },
+    create: {
+      userId,
+      externalId,
+      category,
+      description: describe(movement),
+      amount: String(Number(movement.amount)),
+      date: movement.occurredAt,
+      verified: true,
+    },
+  });
+};
+
+/** El valor estimado del recurrente se reemplaza por lo que de verdad cobró el banco. */
+async function confirmRecurring(
+  tx: Client,
+  userId: string,
+  item: RecurringData,
+  month: string,
+  movement: MovementData,
+) {
+  const externalId = recurringExternalId(item.id, month);
+  const real = {
+    amount: String(Number(movement.amount)),
+    date: movement.occurredAt,
+    verified: true,
+  };
+
+  // Aplicado antes de que existiera la clave única: se adopta en vez de duplicarlo
+  if (item.lastAppliedMonth === month) {
+    const { year, month: m } = parseMonthKey(month);
+    const { start, end } = monthRange(year, m);
+    const legacy = await tx.transactions.findFirst({
+      where: {
+        userId,
+        externalId: null,
+        description: item.description,
+        category: item.category,
+        date: { gte: start, lt: end },
+      },
+    });
+    if (legacy) {
+      await tx.transactions.update({
+        where: { id: legacy.id },
+        data: { ...real, externalId },
+      });
+      return legacy.id;
+    }
+  }
+
+  const transaction = await tx.transactions.upsert({
+    where: { userId_externalId: { userId, externalId } },
+    update: real,
+    create: {
+      userId,
+      externalId,
+      description: item.description,
+      category: item.category,
+      ...real,
+    },
+  });
+  await tx.recurringTransaction.updateMany({
+    where: {
+      id: item.id,
+      userId,
+      OR: [{ lastAppliedMonth: null }, { lastAppliedMonth: { lt: month } }],
+    },
+    data: { lastAppliedAt: new Date(), lastAppliedMonth: month },
+  });
+  return transaction.id;
+}
+
+export type Review =
+  | { action: "classify"; category: string; remember: boolean }
+  | { action: "transfer" }
+  | { action: "ignore" };
+
+/** Decisión de la persona sobre un movimiento. Devuelve null si no es suyo. */
+export async function reviewMovement(
+  userId: string,
+  movementId: string,
+  review: Review,
+  isGeneric: (merchant: string) => boolean,
+) {
+  return db.$transaction(
+    async (tx) => {
+      await lockUser(tx, userId);
+      const movement = await tx.importedMovement.findFirst({
+        where: { id: movementId, userId },
+      });
+      if (!movement) return null;
+
+      const linked = movement.transactionId
+        ? await tx.transactions.findFirst({
+            where: { id: movement.transactionId, userId },
+          })
+        : null;
+
+      if (review.action === "classify") {
+        const transaction = linked
+          ? await tx.transactions.update({
+              where: { id: linked.id },
+              data: { category: review.category },
+            })
+          : await importMovement(tx, userId, movement, review.category);
+        if (
+          review.remember &&
+          movement.direction === "out" &&
+          !isGeneric(movement.merchant)
+        ) {
+          const merchant = normalizeText(movement.merchant);
+          await tx.merchantRule.upsert({
+            where: { userId_merchant: { userId, merchant } },
+            update: { category: review.category },
+            create: { userId, merchant, category: review.category },
+          });
+        }
+        await tx.importedMovement.update({
+          where: { id: movement.id },
+          data: { status: "imported", transactionId: transaction.id },
+        });
+        await reconcile(tx, userId);
+      } else {
+        if (linked?.externalId === movementExternalId(movement.id))
+          await tx.transactions.delete({ where: { id: linked.id } });
+        else if (linked?.externalId?.startsWith("man:"))
+          await tx.transactions.update({
+            where: { id: linked.id },
+            data: { verified: false, externalId: null },
+          });
+        else if (linked)
+          await tx.transactions.update({
+            where: { id: linked.id },
+            data: { verified: false },
+          });
+        await tx.importedMovement.update({
+          where: { id: movement.id },
+          data: {
+            status: review.action === "transfer" ? "transfer" : "ignored",
+            transactionId: null,
+          },
+        });
+      }
+      return tx.importedMovement.findUnique({ where: { id: movement.id } });
+    },
+    { timeout: 30_000 },
+  );
+}

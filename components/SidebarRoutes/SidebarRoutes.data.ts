@@ -8,6 +8,8 @@ import {
   RefreshCw,
   BarChart3,
   PiggyBank,
+  Banknote,
+  Landmark,
 } from "lucide-react";
 
 export const dataGeneralSidebar = [
@@ -20,6 +22,16 @@ export const dataGeneralSidebar = [
     icon: BadgeDollarSign,
     label: "Finanzas",
     href: "/finances",
+  },
+  {
+    icon: Banknote,
+    label: "Sueldo",
+    href: "/salary",
+  },
+  {
+    icon: Landmark,
+    label: "Movimientos",
+    href: "/movements",
   },
   {
     icon: RefreshCw,
