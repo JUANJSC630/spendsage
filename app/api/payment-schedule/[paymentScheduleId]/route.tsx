@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { auth } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
+import { errorResponse } from "@/lib/http";
 
 interface Params {
   params: { paymentScheduleId: string };
@@ -36,9 +37,7 @@ export async function PUT(req: Request, { params }: Params) {
     const existingPaymentSchedule = await db.paymentSchedule.findFirst({
       where: {
         id: paymentScheduleId,
-        listPaymentSchedule: {
-          userId,
-        },
+        userId,
       },
     });
 
@@ -59,8 +58,7 @@ export async function PUT(req: Request, { params }: Params) {
 
     return NextResponse.json(updatedPaymentSchedule);
   } catch (e) {
-    console.error("[PUT PAYMENT SCHEDULE]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("PUT PAYMENT SCHEDULE", e);
   }
 }
 
@@ -81,12 +79,12 @@ export async function DELETE(req: Request, { params }: Params) {
     const deletePaymentSchedule = await db.paymentSchedule.delete({
       where: {
         id: paymentScheduleId,
+        userId,
       },
     });
 
     return NextResponse.json(deletePaymentSchedule);
   } catch (e) {
-    console.error("[DELETE PAYMENT SCHEDULE]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("DELETE PAYMENT SCHEDULE", e);
   }
 }

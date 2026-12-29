@@ -3,9 +3,8 @@ const nextConfig = {
   experimental: {
     serverComponentsExternalPackages: ["oslo"],
   },
-  typescript: {
-    ignoreBuildErrors: true,
-  },
+  // Solo hay logos locales: sin optimizador hay menos superficie de ataque
+  images: { unoptimized: true },
   // Mejorar HMR para desarrollo
   webpack: (config, { dev, isServer }) => {
     if (dev && !isServer) {

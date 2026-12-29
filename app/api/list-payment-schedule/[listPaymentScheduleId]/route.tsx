@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { auth } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
+import { errorResponse } from "@/lib/http";
 
 export const dynamic = "force-dynamic";
 
@@ -44,8 +45,7 @@ export async function GET(req: Request, { params }: Params) {
 
     return NextResponse.json(listPaymentSchedule);
   } catch (e) {
-    console.error("[GET LIST PAYMENT SCHEDULE]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("GET LIST PAYMENT SCHEDULE", e);
   }
 }
 
@@ -81,8 +81,7 @@ export async function PUT(req: Request, { params }: Params) {
 
     return NextResponse.json(updatedListPaymentSchedule);
   } catch (e) {
-    console.error("[PUT LIST PAYMENT SCHEDULE]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("PUT LIST PAYMENT SCHEDULE", e);
   }
 }
 
@@ -103,12 +102,12 @@ export async function DELETE(req: Request, { params }: Params) {
     const deleteListPaymentSchedule = await db.listPaymentSchedule.delete({
       where: {
         id: listPaymentScheduleId,
+        userId,
       },
     });
 
     return NextResponse.json(deleteListPaymentSchedule);
   } catch (e) {
-    console.error("[DELETE LIST PAYMENT SCHEDULE]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("DELETE LIST PAYMENT SCHEDULE", e);
   }
 }

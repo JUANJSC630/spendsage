@@ -1,6 +1,8 @@
 import { db } from "@/lib/db";
 import { auth } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
+import { errorResponse, parseBody } from "@/lib/http";
+import { categoryPatchSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +17,6 @@ export async function PATCH(
   try {
     const { userId } = auth();
     const { categoryId } = params;
-    const data = await req.json();
 
     if (!userId) {
       return new NextResponse("Unauthorized", { status: 401 });
@@ -33,21 +34,15 @@ export async function PATCH(
       });
     }
 
-    // Generate new slug if name is being updated
-    const updateData: any = { ...data };
-    if (data.name) {
-      updateData.slug = data.name
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "_")
-        .replace(/(^_|_$)/g, "");
-    }
+    // El slug no cambia: transacciones y presupuestos lo usan como referencia
+    const data = await parseBody(req, categoryPatchSchema);
 
     const category = await db.category.update({
       where: {
         id: categoryId,
         userId,
       },
-      data: updateData,
+      data,
     });
 
     return NextResponse.json(category);
@@ -146,7 +141,6 @@ export async function DELETE(
 
     return NextResponse.json(category);
   } catch (e) {
-    console.log("[DELETE CATEGORY]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("DELETE CATEGORY", e);
   }
 }

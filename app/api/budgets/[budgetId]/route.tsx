@@ -1,6 +1,8 @@
 import { db } from "@/lib/db";
 import { auth } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
+import { errorResponse, parseBody } from "@/lib/http";
+import { budgetSchema } from "@/lib/validation";
 
 export async function PATCH(
   req: Request,
@@ -13,12 +15,12 @@ export async function PATCH(
   try {
     const { userId } = auth();
     const { budgetId } = params;
-    const data = await req.json();
 
     if (!userId) {
       return new NextResponse("Unauthorized", { status: 401 });
     }
 
+    const data = await parseBody(req, budgetSchema.partial());
     const budget = await db.budget.update({
       where: {
         id: budgetId,
@@ -29,8 +31,7 @@ export async function PATCH(
 
     return NextResponse.json(budget);
   } catch (e) {
-    console.log("[PATCH BUDGET]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("PATCH BUDGET", e);
   }
 }
 
@@ -59,7 +60,6 @@ export async function DELETE(
 
     return NextResponse.json(deleteBudget);
   } catch (e) {
-    console.log("[DELETE BUDGET]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("DELETE BUDGET", e);
   }
 }

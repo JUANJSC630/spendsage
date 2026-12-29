@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { db } from "@/lib/db";
+import { errorResponse, parseBody } from "@/lib/http";
+import { recurringPatchSchema } from "@/lib/validation";
 
 export async function PATCH(
   req: Request,
@@ -10,7 +12,7 @@ export async function PATCH(
     const { userId } = auth();
     if (!userId) return new NextResponse("Unauthorized", { status: 401 });
 
-    const data = await req.json();
+    const data = await parseBody(req, recurringPatchSchema);
 
     const existing = await db.recurringTransaction.findFirst({
       where: { id: params.recurringId, userId },
@@ -24,8 +26,7 @@ export async function PATCH(
 
     return NextResponse.json(updated);
   } catch (e) {
-    console.log("[RECURRING_PATCH]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("RECURRING_PATCH", e);
   }
 }
 
@@ -46,7 +47,6 @@ export async function DELETE(
 
     return new NextResponse(null, { status: 204 });
   } catch (e) {
-    console.log("[RECURRING_DELETE]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("RECURRING_DELETE", e);
   }
 }

@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { db } from "@/lib/db";
+import { errorResponse, parseBody } from "@/lib/http";
+import { recurringSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -16,8 +18,7 @@ export async function GET() {
 
     return NextResponse.json(recurring);
   } catch (e) {
-    console.log("[RECURRING_GET]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("RECURRING_GET", e);
   }
 }
 
@@ -26,15 +27,14 @@ export async function POST(req: Request) {
     const { userId } = auth();
     if (!userId) return new NextResponse("Unauthorized", { status: 401 });
 
-    const data = await req.json();
+    const data = await parseBody(req, recurringSchema);
 
     const recurring = await db.recurringTransaction.create({
-      data: { userId, ...data },
+      data: { ...data, userId },
     });
 
     return NextResponse.json(recurring);
   } catch (e) {
-    console.log("[RECURRING_POST]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("RECURRING_POST", e);
   }
 }

@@ -1,8 +1,11 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 
 import { auth } from "@clerk/nextjs/server";
 
 import { db } from "@/lib/db";
+import { errorResponse, parseBody } from "@/lib/http";
+import { scheduleSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -25,30 +28,37 @@ export async function GET() {
 
     return NextResponse.json(paymentSchedule);
   } catch (e) {
-    console.log("[PAYMENT SCHEDULE]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("PAYMENT SCHEDULE", e);
   }
 }
 
 export async function POST(req: Request) {
   try {
     const { userId } = auth();
-    const data = await req.json();
 
     if (!userId) {
       return new NextResponse("Unauthorized", { status: 401 });
     }
 
+    const data = await parseBody(
+      req,
+      scheduleSchema.extend({ listPaymentScheduleId: z.string().min(1) }),
+    );
+    const list = await db.listPaymentSchedule.findFirst({
+      where: { id: data.listPaymentScheduleId, userId },
+      select: { id: true },
+    });
+    if (!list) return new NextResponse("Not Found", { status: 404 });
+
     const paymentSchedule = await db.paymentSchedule.create({
       data: {
-        userId,
         ...data,
+        userId,
       },
     });
 
     return NextResponse.json(paymentSchedule);
   } catch (e) {
-    console.log("[PAYMENT SCHEDULE]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("PAYMENT SCHEDULE", e);
   }
 }

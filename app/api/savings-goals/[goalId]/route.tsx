@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { db } from "@/lib/db";
+import { errorResponse, parseBody } from "@/lib/http";
+import { goalSchema } from "@/lib/validation";
 
 export async function PATCH(
   req: Request,
@@ -15,21 +17,18 @@ export async function PATCH(
     });
     if (!existing) return new NextResponse("Not Found", { status: 404 });
 
-    const { deadline, ...rest } = await req.json();
+    const { deadline, ...rest } = await parseBody(req, goalSchema.partial());
     const updated = await db.savingsGoal.update({
       where: { id: params.goalId },
       data: {
         ...rest,
-        ...(deadline !== undefined
-          ? { deadline: deadline ? new Date(deadline) : null }
-          : {}),
+        ...(deadline !== undefined ? { deadline } : {}),
       },
     });
 
     return NextResponse.json(updated);
   } catch (e) {
-    console.log("[GOALS_PATCH]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("GOALS_PATCH", e);
   }
 }
 
@@ -49,7 +48,6 @@ export async function DELETE(
     await db.savingsGoal.delete({ where: { id: params.goalId } });
     return new NextResponse(null, { status: 204 });
   } catch (e) {
-    console.log("[GOALS_DELETE]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("GOALS_DELETE", e);
   }
 }

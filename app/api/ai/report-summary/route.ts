@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { anthropic } from "@/lib/claude";
 import { db } from "@/lib/db";
+import { bogotaMonth, monthRange, parseMonthKey, today } from "@/lib/period";
 
 export const dynamic = "force-dynamic";
 
@@ -28,13 +29,10 @@ export async function GET(req: Request) {
     if (!userId) return new NextResponse("Unauthorized", { status: 401 });
 
     const { searchParams } = new URL(req.url);
-    const now = new Date();
+    const now = today();
     const year = Math.min(
-      now.getFullYear() + 1,
-      Math.max(
-        2000,
-        parseInt(searchParams.get("year") ?? "") || now.getFullYear(),
-      ),
+      now.year + 1,
+      Math.max(2000, parseInt(searchParams.get("year") ?? "") || now.year),
     );
 
     const cacheKey = `v${CACHE_VERSION}-${userId}-${year}`;
@@ -43,12 +41,12 @@ export async function GET(req: Request) {
       return NextResponse.json({ summary: cached.summary });
     }
 
-    const start = new Date(year, 0, 1);
-    const end = new Date(year, 11, 31, 23, 59, 59);
+    const { start } = monthRange(year, 1);
+    const { end } = monthRange(year, 12);
 
     const [transactions, categories] = await Promise.all([
       db.transactions.findMany({
-        where: { userId, date: { gte: start, lte: end } },
+        where: { userId, date: { gte: start, lt: end } },
         select: { amount: true, category: true, date: true },
       }),
       db.category.findMany({
@@ -73,7 +71,7 @@ export async function GET(req: Request) {
     > = {};
 
     for (const t of transactions) {
-      const m = new Date(t.date).getMonth() + 1;
+      const m = parseMonthKey(bogotaMonth(t.date)).month;
       if (!monthly[m]) monthly[m] = { income: 0, expenses: 0, byCat: {} };
       const amount = parseFloat(t.amount.toString());
       if (incomeSlugs.has(t.category)) {

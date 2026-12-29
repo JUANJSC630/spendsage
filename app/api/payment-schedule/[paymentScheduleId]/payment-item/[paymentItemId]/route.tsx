@@ -1,6 +1,9 @@
 import { db } from "@/lib/db";
 import { auth } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
+import { z } from "zod";
+import { errorResponse, parseBody } from "@/lib/http";
+import { paymentItemSchema } from "@/lib/validation";
 
 interface Params {
   params: { paymentItemId: string };
@@ -23,13 +26,13 @@ export async function DELETE(req: Request, { params }: Params) {
     const deletePaymentItem = await db.paymentItem.delete({
       where: {
         id: paymentItemId,
+        userId,
       },
     });
 
     return NextResponse.json(deletePaymentItem);
   } catch (e) {
-    console.error("[DELETE PAYMENT ITEM]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("DELETE PAYMENT ITEM", e);
   }
 }
 
@@ -40,12 +43,15 @@ export async function PATCH(
   try {
     const { userId } = auth();
     const { paymentItemId } = params;
-    const values = await req.json();
 
     if (!userId) {
       return new NextResponse("Unauthorized", { status: 401 });
     }
 
+    const values = await parseBody(
+      req,
+      paymentItemSchema.extend({ check: z.boolean() }).partial(),
+    );
     const paymentItem = await db.paymentItem.update({
       where: {
         id: paymentItemId,
@@ -56,7 +62,6 @@ export async function PATCH(
 
     return NextResponse.json(paymentItem);
   } catch (e) {
-    console.error("[PATCH PAYMENT ITEM]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("PATCH PAYMENT ITEM", e);
   }
 }
