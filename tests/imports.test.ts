@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { findSimilar } from "@/lib/ingest/similar";
 import { extractReceipt } from "@/lib/receipts/extract";
 import { matchReceipt } from "@/lib/receipts/match";
 import { readReceipt } from "@/lib/receipts/read";
@@ -367,56 +366,5 @@ describe("facturas", () => {
     expect(
       matchReceipt({ ...receipt, unlinked: true }, [pay("a")]).link,
     ).toBeNull();
-  });
-});
-
-describe("parecidos", () => {
-  const entry = (id: string, amount: number, day = 5, o = {}) => ({
-    id,
-    description: "",
-    amount,
-    date: new Date(Date.UTC(2026, 9, day, 17)),
-    direction: "out" as const,
-    notSame: [] as string[],
-    ...o,
-  });
-  const ids = (r: ReturnType<typeof findSimilar>) =>
-    r.map((p) => `${p.own.id}-${p.bank.id}`);
-  it("propone valores cercanos, uno a uno y el mejor primero", () =>
-    expect(
-      ids(
-        findSimilar(
-          [entry("b1", 50350), entry("b2", 51500)],
-          [entry("o1", 50000), entry("o2", 51000)],
-        ),
-      ),
-    ).toEqual(["o1-b1", "o2-b2"]));
-  it("con el mismo nombre acepta más diferencia", () => {
-    expect(ids(findSimilar([entry("b", 60000)], [entry("o", 50000)]))).toEqual(
-      [],
-    );
-    const named = { description: "Mercado EJEMPLO" };
-    expect(
-      ids(
-        findSimilar(
-          [entry("b", 60000, 5, named)],
-          [entry("o", 50000, 6, { description: "ejemplo" })],
-        ),
-      ),
-    ).toEqual(["o-b"]);
-  });
-  it("no insiste con lo descartado ni mezcla entradas con salidas", () => {
-    expect(
-      findSimilar(
-        [entry("b", 50350, 5, { notSame: ["o"] })],
-        [entry("o", 50000)],
-      ),
-    ).toEqual([]);
-    expect(
-      findSimilar(
-        [entry("b", 50350, 5, { direction: "in" })],
-        [entry("o", 50000)],
-      ),
-    ).toEqual([]);
   });
 });

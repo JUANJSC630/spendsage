@@ -40,3 +40,6 @@ export function detectBank(text: string) {
       .sort((a, b) => b.count - a.count)[0]?.id ?? null
   );
 }
+
+/** Igual que `bankName`, más los avisos que no son de un banco. */
+export const sourceName = (id: string) => (id === "pse" ? "PSE" : bankName(id));

@@ -22,6 +22,7 @@ model Transactions {
   BankAccount_Transactions_toAccountIdToBankAccount   BankAccount? @relation("Transactions_toAccountIdToBankAccount", fields: [toAccountId], references: [id])
   externalId                                          String? // clave de idempotencia: "rec:<id>:<mes>" o "mov:<id>"
   verified                                            Boolean      @default(false) // confirmada por un correo del banco
+  notSame                                             String[]     @default([]) // parecidos que la persona descartó
 
   @@unique([userId, externalId])
   @@index([userId, date])

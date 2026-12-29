@@ -9,6 +9,7 @@ import {
   parseMonthKey,
 } from "@/lib/period";
 import {
+  isGenericMerchant,
   normalizeText,
   parseEmail,
   type EmailMessage,
@@ -445,7 +446,10 @@ export async function absorb(
   if (drop && drop.id !== keep?.id)
     await tx.transactions.delete({ where: { id: drop.id } });
 
-  const note = (list ? list.merchant : ownTx?.description) || bank.note;
+  // Una fila de lista siempre trae nombre; un aviso del banco, no siempre
+  const listName =
+    list && (list.note || (list.fileKind === "list" ? list.merchant : null));
+  const note = (list ? listName : ownTx?.description) || bank.note;
   const category = list?.category ?? ownTx?.category ?? bank.category;
   if (keep) {
     const external = keep.externalId;
@@ -616,10 +620,7 @@ export type Review =
   | { action: "classify"; category: string; remember: boolean }
   | { action: "recurring"; recurringId: string }
   | { action: "transfer" }
-  | { action: "ignore" }
-  /** `otherId`: fila de la lista o transacción escrita a mano. */
-  | { action: "same"; otherId: string }
-  | { action: "different"; otherId: string };
+  | { action: "ignore" };
 
 /** Decisión de la persona sobre un movimiento. Devuelve null si no es suyo. */
 export async function reviewMovement(
@@ -642,41 +643,7 @@ export async function reviewMovement(
           })
         : null;
 
-      if (review.action === "different") {
-        await tx.importedMovement.update({
-          where: { id: movement.id },
-          data: { notSame: { push: review.otherId } },
-        });
-      } else if (review.action === "same") {
-        const list = await tx.importedMovement.findFirst({
-          where: {
-            id: review.otherId,
-            userId,
-            fileKind: "list",
-            status: { not: "duplicate" },
-          },
-        });
-        const typed = list
-          ? null
-          : await tx.transactions.findFirst({
-              where: { id: review.otherId, userId, externalId: null },
-            });
-        if (
-          movement.fileKind === "list" ||
-          movement.status === "duplicate" ||
-          (!list && !typed)
-        )
-          return null;
-        if (list) {
-          await absorb(tx, userId, movement, { movement: list });
-          await tx.importedMovement.update({
-            where: { id: list.id },
-            data: { status: "duplicate", pairId: movement.id },
-          });
-        } else if (typed)
-          await absorb(tx, userId, movement, { transactionId: typed.id });
-        await reconcile(tx, userId);
-      } else if (review.action === "classify") {
+      if (review.action === "classify") {
         const transaction = linked
           ? await tx.transactions.update({
               where: { id: linked.id },
@@ -733,5 +700,47 @@ export async function reviewMovement(
       return tx.importedMovement.findUnique({ where: { id: movement.id } });
     },
     { timeout: 30_000 },
+  );
+}
+
+/** Clasifica varios movimientos pendientes y concilia una sola vez. */
+export async function classifyMovements(
+  userId: string,
+  items: { movementId: string; category: string }[],
+) {
+  return db.$transaction(
+    async (tx) => {
+      await lockUser(tx, userId);
+      const movements = await tx.importedMovement.findMany({
+        where: {
+          userId,
+          status: "pending",
+          id: { in: items.map((i) => i.movementId) },
+        },
+      });
+      const categoryOf = new Map(items.map((i) => [i.movementId, i.category]));
+      for (const movement of movements) {
+        const category = categoryOf.get(movement.id);
+        if (!category) continue;
+        const { id } = await importMovement(tx, userId, movement, category);
+        await tx.importedMovement.update({
+          where: { id: movement.id },
+          data: { status: "imported", transactionId: id },
+        });
+        const merchant = normalizeText(movementName(movement));
+        if (
+          movement.direction === "out" &&
+          !isGenericMerchant(movementName(movement))
+        )
+          await tx.merchantRule.upsert({
+            where: { userId_merchant: { userId, merchant } },
+            update: { category },
+            create: { userId, merchant, category },
+          });
+      }
+      await reconcile(tx, userId);
+      return movements.length;
+    },
+    { timeout: 50_000 },
   );
 }

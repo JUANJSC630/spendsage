@@ -1,5 +1,6 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { anthropic } from "@/lib/claude";
+import { getClarity } from "@/lib/clarity/load";
 import { listReceipts } from "@/lib/receipts/store";
 import { db } from "@/lib/db";
 import { bogotaDay, monthRange, parseMonthKey } from "@/lib/period";
@@ -22,6 +23,7 @@ Reglas:
 - Si en su mensaje cuenta algo duradero que ayude a entender sus finanzas (de dónde salió una plata, para quién es un pago, un plan), guárdalo con guardar_nota. Solo lo que ella diga, nunca tus conclusiones ni textos de comercios. No guardes contraseñas ni números de tarjeta, cuenta o documento.
 - Si falta un dato que cambia tu respuesta, haz una sola pregunta.
 - Fuera de las notas no puedes cambiar datos. Di en qué pantalla se hace cada cambio.
+- Si preguntan por repetidos, cobros dobles o por qué no cuadra un total, usa repetidos_y_claridad. Lo que está por confirmar es una sospecha, no un hecho.
 - Si hay salidas sin clasificar, di que el análisis es parcial y cuánto falta.
 - Responde primero lo que preguntó. Después, máximo tres acciones, cada una con su valor en pesos.
 - Sé franco con lo que va mal, sin regañar ni adular.
@@ -69,6 +71,7 @@ const TOOLS: Anthropic.Tool[] = [
             "reglas_de_comercios",
             "movimientos_del_banco",
             "facturas",
+            "repetidos_y_claridad",
             "cuentas",
           ],
         },
@@ -308,6 +311,44 @@ export async function readSection(userId: string, input: unknown) {
         nombre_propio: m.note,
         estado: m.status,
       }));
+    case "repetidos_y_claridad": {
+      const clarity = await getClarity(userId);
+      const brief = (e: {
+        description: string;
+        amount: number;
+        date: Date;
+      }) => ({
+        nombre: e.description,
+        valor: e.amount,
+        fecha: day(e.date),
+      });
+      return {
+        meses: clarity.months.map((m) => ({
+          mes: m.key,
+          entra: m.in,
+          sale: m.out,
+          entra_sin_identificar: m.unknownIn,
+          sale_sin_identificar: m.unknownOut,
+          anotado_sin_confirmar_por_banco: m.unconfirmed,
+          repetidos_descartados: m.discarded,
+          valor_descartado: m.discardedAmount,
+        })),
+        por_confirmar: clarity.pairs.slice(0, 40).map((p) => ({
+          tipo: {
+            same: "posible repetido",
+            transfer: "posible traslado entre cuentas propias",
+            charge: "posible cobro doble del comercio",
+          }[p.kind],
+          razon: p.reason,
+          uno: brief(p.keep),
+          otro: brief(p.other),
+        })),
+        ya_descartados: clarity.discarded.slice(0, 40).map((d) => ({
+          ...brief(d),
+          se_quedo: d.kept?.description ?? null,
+        })),
+      };
+    }
     case "facturas":
       return (await listReceipts(userId)).map((r) => ({
         comercio: r.store,
@@ -380,6 +421,7 @@ export const advisorContext = (data: AdvisorData) => ({
   dolares_recibidos_este_mes: data.usdReceived,
   trm: data.rate,
   correos_conectados: data.mailboxes.length,
+  registros_por_confirmar: data.clarity.pairs.length,
   diagnostico: data.diagnosis.findings,
 });
 

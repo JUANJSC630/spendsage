@@ -1126,13 +1126,13 @@ describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
     });
 
     const list = { kind: "list", bank: "lista", name: "gastos.xlsx" };
-    const review = async (id: string, body: unknown) => {
-      const { PATCH } = await import("@/app/api/movements/[movementId]/route");
-      return PATCH(request(body), { params: { movementId: id } });
-    };
-    const movements = async () => {
-      const { GET } = await import("@/app/api/movements/route");
+    const clarity = async () => {
+      const { GET } = await import("@/app/api/clarity/route");
       return (await GET()).json();
+    };
+    const answer = async (body: unknown) => {
+      const { POST } = await import("@/app/api/clarity/route");
+      return POST(request(body));
     };
     const today = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
 
@@ -1182,32 +1182,42 @@ describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
         ],
         list,
       );
-      const { similar } = await movements();
-      expect(similar).toMatchObject([
-        { bank: { amount: 50350 }, own: { amount: 50000 } },
-      ]);
-      const answer = { action: "same", otherId: similar[0].own.id };
+      const [pair] = (await clarity()).pairs;
+      expect(pair).toMatchObject({
+        kind: "same",
+        keep: { amount: 50350, origin: "bank" },
+        other: { amount: 50000, origin: "list" },
+      });
+      const merge = {
+        action: "merge",
+        keepId: pair.keep.id,
+        otherId: pair.other.id,
+      };
       as(LUIS);
-      expect((await review(similar[0].bank.id, answer)).status).toBe(404);
+      expect((await answer(merge)).status).toBe(404);
       as(ANA);
-      expect((await review(similar[0].bank.id, answer)).status).toBe(200);
+      expect((await answer(merge)).status).toBe(200);
       expect(await db.transactions.findMany()).toMatchObject([
         { description: "Almuerzo", amount: "50350", verified: true },
       ]);
-      expect((await movements()).similar).toEqual([]);
+      expect((await clarity()).pairs).toEqual([]);
     });
 
-    it("une lo escrito a mano y recuerda lo descartado", async () => {
-      as(ANA);
-      await db.transactions.create({
+    const typed = (o: Record<string, unknown> = {}) =>
+      db.transactions.create({
         data: {
           userId: ANA,
           category: "mercado_alimentacion",
           description: "Taxi a mano",
           amount: "20000",
           date: new Date(`${today}T17:00:00Z`),
+          ...o,
         },
       });
+
+    it("une lo escrito a mano y recuerda lo descartado", async () => {
+      as(ANA);
+      await typed();
       await upload([
         row({
           day: today,
@@ -1216,12 +1226,12 @@ describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
           category: "Internet",
         }),
       ]);
+      const [pair] = (await clarity()).pairs;
+      const ids = { keepId: pair.keep.id, otherId: pair.other.id };
+      await answer({ action: "different", ...ids });
+      expect((await clarity()).pairs).toEqual([]);
       expect(await db.transactions.count()).toBe(2);
-      const pair = (await movements()).similar[0];
-      await review(pair.bank.id, { action: "different", otherId: pair.own.id });
-      expect((await movements()).similar).toEqual([]);
-      expect(await db.transactions.count()).toBe(2);
-      await review(pair.bank.id, { action: "same", otherId: pair.own.id });
+      await answer({ action: "merge", ...ids });
       expect(await db.transactions.findMany()).toMatchObject([
         {
           description: "Taxi a mano",
@@ -1229,6 +1239,119 @@ describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
           amount: "20500",
           verified: true,
         },
+      ]);
+    });
+
+    it("dos registros a mano iguales y un recurrente contra el banco", async () => {
+      as(ANA);
+      await typed();
+      await typed();
+      const [own] = (await clarity()).pairs;
+      expect(own).toMatchObject({ kind: "same", other: { origin: "typed" } });
+      await answer({
+        action: "merge",
+        keepId: own.keep.id,
+        otherId: own.other.id,
+      });
+      expect(await db.transactions.count()).toBe(1);
+
+      await typed({
+        externalId: "rec:r1:2026-10",
+        description: "Arriendo",
+        amount: "800000",
+      });
+      await upload([
+        row({
+          day: today,
+          amount: 820000,
+          description: "Descuento Transferencia",
+        }),
+      ]);
+      const [rent] = (await clarity()).pairs;
+      expect(rent).toMatchObject({
+        keep: { origin: "bank" },
+        other: { origin: "auto" },
+      });
+      await answer({
+        action: "merge",
+        keepId: rent.keep.id,
+        otherId: rent.other.id,
+      });
+      expect(
+        await db.transactions.findFirst({ where: { amount: "820000" } }),
+      ).toMatchObject({
+        description: "Arriendo",
+        externalId: "rec:r1:2026-10",
+        verified: true,
+      });
+      expect((await clarity()).pairs).toEqual([]);
+    });
+
+    it("plata entre dos cuentas propias deja de sumar", async () => {
+      as(ANA);
+      await upload([
+        row({ day: today, description: "Descuento Transferencia" }),
+      ]);
+      await upload(
+        [row({ day: today, description: "Abono", direction: "in" })],
+        { bank: "nequi" },
+      );
+      const [pair] = (await clarity()).pairs;
+      expect(pair.kind).toBe("transfer");
+      await answer({
+        action: "transfer",
+        keepId: pair.keep.id,
+        otherId: pair.other.id,
+      });
+      const month = (await clarity()).months.pop();
+      expect(
+        await db.importedMovement.count({ where: { status: "transfer" } }),
+      ).toBe(2);
+      expect(month.unknownIn + month.unknownOut).toBe(0);
+    });
+
+    it("un descartado se puede ver y devolver, y no se vuelve a descartar", async () => {
+      await send(await connect(ANA), [mail()[7]]);
+      as(ANA);
+      await upload([row()]);
+      const extra = await db.importedMovement.findFirst({
+        where: { status: "duplicate" },
+      });
+      as(LUIS);
+      const restore = { action: "restore", id: extra?.id };
+      expect((await answer(restore)).status).toBe(404);
+      as(ANA);
+      expect((await answer(restore)).status).toBe(200);
+      await upload([row({ amount: 1 })]);
+      expect(
+        await db.importedMovement.count({ where: { status: "duplicate" } }),
+      ).toBe(0);
+    });
+
+    it("un nombre propio sirve para reconocer el siguiente pago", async () => {
+      as(ANA);
+      await upload([
+        row({ day: today, description: "Descuento Transferencia" }),
+      ]);
+      const first = await db.importedMovement.findFirst();
+      await answer({ action: "rename", id: first?.id, name: "Arriendo" });
+      const { POST } = await import("@/app/api/movements/classify/route");
+      const items = [
+        { movementId: first?.id, category: "mercado_alimentacion" },
+      ];
+      as(LUIS);
+      expect(await (await POST(request({ items }))).json()).toEqual({
+        saved: 0,
+      });
+      as(ANA);
+      expect(await (await POST(request({ items }))).json()).toEqual({
+        saved: 1,
+      });
+      expect(await db.transactions.findMany()).toMatchObject([
+        { description: "Arriendo", category: "mercado_alimentacion" },
+      ]);
+      expect(await db.merchantRule.findMany()).toMatchObject([
+        { merchant: "ARRIENDO" },
       ]);
     });
 

@@ -4,7 +4,6 @@ import { db } from "@/lib/db";
 import { errorResponse, unauthorized } from "@/lib/http";
 import { isGenericMerchant } from "@/lib/ingest/parse";
 import { movementName } from "@/lib/ingest/reconcile";
-import { findSimilar } from "@/lib/ingest/similar";
 
 export const dynamic = "force-dynamic";
 
@@ -38,59 +37,6 @@ export async function GET() {
     });
     const categoryOf = new Map(linked.map((t) => [t.id, t.category]));
 
-    // Lo que la persona anotó y podría ser un pago del banco con otro valor
-    const [typed, income] = await Promise.all([
-      db.transactions.findMany({
-        where: { userId, externalId: null, date: { gte: since } },
-        orderBy: { date: "desc" },
-        take: 300,
-      }),
-      db.category.findMany({
-        where: { OR: [{ userId }, { isDefault: true }], type: "income" },
-        select: { slug: true },
-      }),
-    ]);
-    const incomeSlugs = new Set(income.map((c) => c.slug));
-    const entries = rows
-      .filter((r) => r.status === "pending" || r.status === "imported")
-      .map((r) => ({
-        id: r.id,
-        list: r.fileKind === "list",
-        description: r.note || r.merchant || r.kind,
-        amount: Number(r.amount),
-        date: r.occurredAt,
-        direction: r.direction === "in" ? ("in" as const) : ("out" as const),
-        notSame: r.notSame,
-      }));
-    const similar = findSimilar(
-      entries.filter((e) => !e.list),
-      [
-        ...entries.filter((e) => e.list),
-        ...typed.map((t) => ({
-          id: t.id,
-          description: t.description,
-          amount: Number(t.amount),
-          date: t.date,
-          direction: incomeSlugs.has(t.category)
-            ? ("in" as const)
-            : ("out" as const),
-        })),
-      ],
-    ).map(({ bank, own }) => ({
-      bank: {
-        id: bank.id,
-        description: bank.description,
-        amount: bank.amount,
-        date: bank.date,
-      },
-      own: {
-        id: own.id,
-        description: own.description,
-        amount: own.amount,
-        date: own.date,
-      },
-    }));
-
     return NextResponse.json({
       movements: rows.map((r) => ({
         id: r.id,
@@ -108,7 +54,6 @@ export async function GET() {
           ? (categoryOf.get(r.transactionId) ?? null)
           : null,
       })),
-      similar,
       connections: connections.map((c) => ({
         id: c.id,
         account: c.account,

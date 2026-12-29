@@ -34,6 +34,7 @@ const input = (
   goals: [],
   payments: [],
   staleMailboxes: [],
+  repeated: { count: 0, amount: 0 },
   monthProgress: 0.5,
   ...extra,
 });
