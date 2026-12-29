@@ -10,6 +10,7 @@
     "dev:turbo": "next dev --turbo",
     "dev:clean": "rm -rf .next && next dev",
     "build": "prisma generate && next build",
+    "vercel-build": "node scripts/migrate-production.mjs && yarn build",
     "start": "next start",
     "lint": "next lint",
     "lint:fix": "next lint --fix",

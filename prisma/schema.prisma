@@ -97,35 +97,35 @@ model Budget {
 }
 
 model SavingsGoal {
-  id          String    @id @default(uuid())
-  userId      String
-  name        String
+  id           String    @id @default(uuid())
+  userId       String
+  name         String
   targetAmount String
-  savedAmount  String   @default("0")
-  emoji       String    @default("🎯")
-  deadline    DateTime?
-  isComplete  Boolean   @default(false)
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  savedAmount  String    @default("0")
+  emoji        String    @default("🎯")
+  deadline     DateTime?
+  isComplete   Boolean   @default(false)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
 
   @@index([userId])
 }
 
 model RecurringTransaction {
-  id            String    @id @default(uuid())
-  userId        String
-  description   String
-  amount        String
-  category      String
-  dayOfMonth    Int       @default(1)
-  isActive      Boolean   @default(true)
-  lastAppliedAt DateTime?
+  id               String    @id @default(uuid())
+  userId           String
+  description      String
+  amount           String
+  category         String
+  dayOfMonth       Int       @default(1)
+  isActive         Boolean   @default(true)
+  lastAppliedAt    DateTime?
   lastAppliedMonth String? // "YYYY-MM"
-  startMonth    String? // "YYYY-MM", vacío = sin límite
-  endMonth      String? // "YYYY-MM", vacío = sin límite
-  matchText     String? // texto que identifica el pago en el correo del banco
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  startMonth       String? // "YYYY-MM", vacío = sin límite
+  endMonth         String? // "YYYY-MM", vacío = sin límite
+  matchText        String? // texto que identifica el pago en el correo del banco
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
 
   @@index([userId])
   @@index([userId, isActive])
@@ -133,7 +133,7 @@ model RecurringTransaction {
 
 model Category {
   id          String   @id @default(uuid())
-  userId      String?  // nullable for default categories
+  userId      String? // nullable for default categories
   name        String
   slug        String
   description String?
@@ -188,11 +188,12 @@ model MerchantRule {
 }
 
 model IngestToken {
-  userId     String    @id
-  tokenHash  String    @unique
-  createdAt  DateTime  @default(now())
-  lastUsedAt DateTime?
-  unreadable Int       @default(0) // correos sin leer en la última sincronización
+  userId       String    @id
+  tokenHash    String    @unique
+  createdAt    DateTime  @default(now())
+  lastUsedAt   DateTime?
+  lastReportAt DateTime? // último informe semanal enviado
+  unreadable   Int       @default(0) // correos sin leer en la última sincronización
 }
 
 model IncomeProfile {
@@ -231,4 +232,50 @@ model ExchangeRate {
   validTo   String
   value     Decimal  @db.Decimal(10, 2)
   createdAt DateTime @default(now())
+}
+
+/// Compra a cuotas o cobro mensual de la tarjeta, leído del correo de quien presta
+model Debt {
+  id           String    @id @default(uuid())
+  userId       String
+  externalId   String
+  lender       String // Addi | Sistecrédito | Nu
+  store        String
+  reference    String? // número de crédito
+  kind         String // installments | card
+  principal    Decimal   @db.Decimal(14, 2)
+  total        Decimal   @db.Decimal(14, 2)
+  installments Int
+  ratePct      Decimal?  @db.Decimal(6, 2) // efectiva anual
+  firstDue     DateTime
+  purchasedAt  DateTime
+  paidCapital  Decimal   @default(0) @db.Decimal(14, 2)
+  closedAt     DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@unique([userId, externalId])
+  @@index([userId, purchasedAt])
+}
+
+/// Pago a un crédito. La clave evita sumarlo dos veces si el correo se reenvía
+model DebtPayment {
+  id         String   @id @default(uuid())
+  userId     String
+  externalId String
+  reference  String
+  capital    Decimal  @db.Decimal(14, 2)
+  paidAt     DateTime
+
+  @@unique([userId, externalId])
+  @@index([userId, reference])
+}
+
+/// Tope diario de preguntas al asesor
+model AdvisorUsage {
+  userId String
+  day    String // "YYYY-MM-DD"
+  count  Int    @default(0)
+
+  @@id([userId, day])
 }

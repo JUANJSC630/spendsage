@@ -86,7 +86,7 @@ export function ConnectionCard({
             <p className="text-sm text-slate-500">
               {last
                 ? `Última sincronización: ${dateFormat.format(last)}`
-                : "Lee avisos de Davivienda, Nequi, PSE y PayPal cada hora"}
+                : "Lee Davivienda, Nequi, PSE, PayPal, Addi, Sistecrédito y Nu cada hora"}
             </p>
           </div>
         </div>
@@ -152,7 +152,8 @@ export function ConnectionCard({
             <li>
               Google pedirá permiso y avisará que no verificó la app: es tu
               propio script. El permiso abarca todo tu Gmail, pero el código
-              solo busca los remitentes de tus bancos.
+              solo busca los remitentes de tus bancos y te envía un informe
+              semanal a ti mismo.
             </li>
           </ol>
           <button

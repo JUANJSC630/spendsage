@@ -29,10 +29,37 @@ export interface ParsedUsdEvent {
   occurredAt: Date;
 }
 
+export interface ParsedDebt {
+  type: "debt";
+  externalId: string;
+  lender: "Addi" | "Sistecrédito" | "Nu";
+  store: string;
+  reference: string | null;
+  kind: "installments" | "card";
+  principal: number;
+  total: number;
+  installments: number;
+  ratePct: number | null;
+  firstDue: Date;
+  purchasedAt: Date;
+}
+
+export interface ParsedDebtPayments {
+  type: "debtPayments";
+  payments: {
+    externalId: string;
+    reference: string;
+    capital: number;
+    paidAt: Date;
+  }[];
+}
+
 /** "skip": correo que no mueve plata. "unreadable": debería tener un movimiento y no se pudo leer. */
 export type ParseResult =
   | ParsedMovement
   | ParsedUsdEvent
+  | ParsedDebt
+  | ParsedDebtPayments
   | { type: "skip" }
   | { type: "unreadable" };
 
@@ -42,13 +69,16 @@ const UNREADABLE = { type: "unreadable" } as const;
 /** Únicos remitentes aceptados. */
 export const SENDERS: Record<
   string,
-  "davivienda" | "nequi" | "pse" | "paypal"
+  "davivienda" | "nequi" | "pse" | "paypal" | "addi" | "sistecredito" | "nu"
 > = {
   "banco_davivienda@davivienda.com": "davivienda",
   "somos@nequi.com.co": "nequi",
   "notificaciones@nequi.com.co": "nequi",
   "serviciopse@achcolombia.com.co": "pse",
   "service@intl.paypal.com": "paypal",
+  "soporte@addi.com": "addi",
+  "noreply@sendgrid.sistecredito.com": "sistecredito",
+  "nu@nu.com.co": "nu",
 };
 
 const MONTHS = [
@@ -67,7 +97,11 @@ const MONTHS = [
 ];
 
 const cleanText = (text: string) =>
-  text.replace(/[|*\s\u00a0\u200c\u034f]+/g, " ").trim();
+  text
+    // Enlaces de los correos en HTML convertidos a texto
+    .replace(/\]\([^)]*\)/g, "]")
+    .replace(/[|*#\s\u00a0\u200c\u034f]+/g, " ")
+    .trim();
 
 /** Mayúsculas, sin tildes ni signos: sirve para comparar comercios y nombres. */
 export const normalizeText = (text: string) =>
@@ -270,6 +304,108 @@ function parsePaypal(m: EmailMessage, text: string): ParseResult {
   return SKIP;
 }
 
+const validDebt = (debt: ParsedDebt): ParseResult =>
+  debt.principal > 0 &&
+  debt.total >= debt.principal - 1 &&
+  debt.installments > 0 &&
+  debt.installments <= 120 &&
+  !Number.isNaN(debt.firstDue.getTime())
+    ? debt
+    : UNREADABLE;
+
+/** "24/01/2027" al mediodía de Colombia */
+const slashDate = (text: string) => {
+  const [day, month, year] = text.split("/").map(Number);
+  return fromBogota(year, month, day);
+};
+
+function parseAddi(m: EmailMessage, text: string): ParseResult {
+  if (!/compras contigo/i.test(m.subject)) return SKIP;
+  const x = text.match(
+    /Compraste en (.+?) Fecha (\d\d?\/\d\d?\/\d{4}).*? Valor \$ ?([\d.,]+).*? Cuotas (\d+)(?:.*?Tasa de inter.s ([\d,]+) %)?.*?Total de tu compra:? \$ ?([\d.,]+)/i,
+  );
+  if (!x) return UNREADABLE;
+  const [day, month, year] = x[2].split("/").map(Number);
+  return validDebt({
+    type: "debt",
+    externalId: `gmail:${m.id}`,
+    lender: "Addi",
+    store: withoutIds(x[1]),
+    reference: text.match(/ID compra (\w+)/i)?.[1] ?? null,
+    kind: "installments",
+    principal: parsePesos(x[3]),
+    total: parsePesos(x[6]),
+    installments: Number(x[4]),
+    ratePct: x[5] ? parsePesos(x[5]) : null,
+    // El correo no trae la primera fecha: se estima un mes después
+    firstDue: fromBogota(year, month + 1, Math.min(day, 28)),
+    purchasedAt: fromBogota(year, month, day),
+  });
+}
+
+function parseSistecredito(m: EmailMessage, text: string): ParseResult {
+  if (/recibimos tu pago/i.test(m.subject)) {
+    const payments = Array.from(
+      text.matchAll(
+        /C.digo de cr.dito (\d+).*?Valor cancelado Capital \$ ?([\d.,]+)/gi,
+      ),
+    ).map((x, i) => ({
+      externalId: `gmail:${m.id}:${i}`,
+      reference: x[1],
+      capital: parsePesos(x[2]),
+      paidAt: m.receivedAt,
+    }));
+    return payments.length ? { type: "debtPayments", payments } : UNREADABLE;
+  }
+  if (!/^pagar\S+ de tu cr/i.test(m.subject)) return SKIP;
+  const x = text.match(
+    /Almac.n (.+?) Valor del cr.dito \$ ?([\d.,]+) Valor de la cuota \$ ?([\d.,]+) N\S* de cuotas (\d+) Fecha del cr.dito (\d\d?\/\d\d?\/\d{4}) N.mero del cr.dito (\d+) .*?primera cuota (\d\d?\/\d\d?\/\d{4})/i,
+  );
+  if (!x) return UNREADABLE;
+  return validDebt({
+    type: "debt",
+    externalId: `gmail:${m.id}`,
+    lender: "Sistecrédito",
+    store: withoutIds(x[1]),
+    reference: x[6],
+    kind: "installments",
+    principal: parsePesos(x[2]),
+    total: parsePesos(x[3]) * Number(x[4]),
+    installments: Number(x[4]),
+    ratePct: null,
+    firstDue: slashDate(x[7]),
+    purchasedAt: slashDate(x[5]),
+  });
+}
+
+function parseNu(m: EmailMessage, text: string): ParseResult {
+  if (!/extracto de tu tarjeta/i.test(m.subject)) return SKIP;
+  const amount = text.match(/Pago m.nimo .*?\$ ?([\d.,]+)/i);
+  const due = text.match(
+    /Fecha l.mite de pago .*?\. (\d\d?) (?:de )?([a-z]+)/i,
+  );
+  if (!amount || !due) return UNREADABLE;
+  const minimum = parsePesos(amount[1]);
+  if (minimum === 0) return SKIP;
+  const month = MONTHS.indexOf(due[2].toLowerCase()) + 1;
+  if (!month) return UNREADABLE;
+  const [year, sentMonth] = bogotaDay(m.receivedAt).split("-").map(Number);
+  return validDebt({
+    type: "debt",
+    externalId: `gmail:${m.id}`,
+    lender: "Nu",
+    store: "Pago mínimo de la tarjeta",
+    reference: null,
+    kind: "card",
+    principal: minimum,
+    total: minimum,
+    installments: 1,
+    ratePct: null,
+    firstDue: fromBogota(month < sentMonth ? year + 1 : year, month, +due[1]),
+    purchasedAt: m.receivedAt,
+  });
+}
+
 /** Convierte un correo del banco en un movimiento. Nunca lanza errores. */
 export function parseEmail(m: EmailMessage): ParseResult {
   const address = (m.from.match(/<([^<>]+)>\s*$/)?.[1] ?? m.from)
@@ -285,6 +421,12 @@ export function parseEmail(m: EmailMessage): ParseResult {
       return parsePse(m, text);
     case "paypal":
       return parsePaypal(m, text);
+    case "addi":
+      return parseAddi(m, text);
+    case "sistecredito":
+      return parseSistecredito(m, text);
+    case "nu":
+      return parseNu(m, text);
     default:
       return SKIP;
   }

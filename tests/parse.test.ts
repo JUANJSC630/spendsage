@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseEmail } from "@/lib/ingest/parse";
 import {
+  addiPurchase,
   davivienda,
   email,
   nequiBreb,
@@ -8,6 +9,8 @@ import {
   paypalPayment,
   paypalWithdrawal,
   pse,
+  sisteCredit,
+  sistePayment,
 } from "./fixtures";
 
 describe("Davivienda", () => {
@@ -168,6 +171,53 @@ describe("PayPal", () => {
         ),
       ),
     ).toEqual({ type: "skip" });
+  });
+});
+
+describe("compras a cuotas", () => {
+  it("lee el costo real de Addi", () => {
+    expect(parseEmail(addiPurchase("a"))).toMatchObject({
+      type: "debt",
+      store: "Óptica Ejemplo",
+      principal: 1_000_000,
+      total: 1_280_000,
+      installments: 6,
+      ratePct: 70,
+      firstDue: new Date("2026-11-16T17:00:00Z"),
+    });
+  });
+  it("lee créditos y pagos de Sistecrédito", () => {
+    expect(parseEmail(sisteCredit("s", "6500"))).toMatchObject({
+      type: "debt",
+      reference: "6500",
+      principal: 200_000,
+      total: 236_000,
+      firstDue: new Date("2026-11-24T17:00:00Z"),
+    });
+    expect(parseEmail(sistePayment("p", "6500", "200.000"))).toMatchObject({
+      type: "debtPayments",
+      payments: [
+        { reference: "6500", capital: 200_000 },
+        { reference: "99", capital: 5_000 },
+      ],
+    });
+  });
+  it("lee el pago mínimo de Nu que vence el año siguiente", () => {
+    expect(
+      parseEmail(
+        email(
+          "n",
+          "nu@nu.com.co",
+          "Llegó el extracto de tu tarjeta de crédito Nu",
+          "*Pago mínimo* * El monto más pequeño a pagar.* *$100.000,00* *Período facturado* x. *29 noviembre - 29 diciembre* *Fecha límite de pago* * El día a pagar sin entrar en mora.* *18 enero*",
+          "2026-12-29T15:00:00Z",
+        ),
+      ),
+    ).toMatchObject({
+      kind: "card",
+      total: 100_000,
+      firstDue: new Date("2027-01-18T17:00:00Z"),
+    });
   });
 });
 

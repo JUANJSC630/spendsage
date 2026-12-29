@@ -6,6 +6,8 @@ import {
   normalizeText,
   parseEmail,
   type EmailMessage,
+  type ParsedDebt,
+  type ParsedDebtPayments,
   type ParsedMovement,
   type ParsedUsdEvent,
 } from "./parse";
@@ -13,7 +15,7 @@ import { planReconciliation } from "./reconcile";
 
 type Client = Prisma.TransactionClient;
 
-const WINDOW_DAYS = 60;
+const WINDOW_DAYS = 130;
 export const INCOME_CATEGORY = "ingreso_freelance";
 
 export const movementExternalId = (id: string) => `mov:${id}`;
@@ -30,11 +32,15 @@ export const lockUser = (tx: Client, userId: string) =>
 export async function ingestEmails(userId: string, messages: EmailMessage[]) {
   const movements: ParsedMovement[] = [];
   const events: ParsedUsdEvent[] = [];
+  const debts: ParsedDebt[] = [];
+  const payments: ParsedDebtPayments["payments"] = [];
   let unreadable = 0;
   for (const message of messages) {
     const parsed = parseEmail(message);
     if (parsed.type === "movement") movements.push(parsed);
     else if (parsed.type === "usd") events.push(parsed);
+    else if (parsed.type === "debt") debts.push(parsed);
+    else if (parsed.type === "debtPayments") payments.push(...parsed.payments);
     else if (parsed.type === "unreadable") unreadable++;
   }
 
@@ -49,17 +55,54 @@ export async function ingestEmails(userId: string, messages: EmailMessage[]) {
         data: movements.map(({ type: _type, ...m }) => ({ ...m, userId })),
         skipDuplicates: true,
       });
+      const newDebts = await tx.debt.createMany({
+        data: debts.map(({ type: _type, ...d }) => ({ ...d, userId })),
+        skipDuplicates: true,
+      });
+      const newPayments = await tx.debtPayment.createMany({
+        data: payments.map((p) => ({ ...p, userId })),
+        skipDuplicates: true,
+      });
+      if (newDebts.count || newPayments.count) await settleDebts(tx, userId);
       const reconciled = await reconcile(tx, userId);
       return {
         received: messages.length,
         movements: created.count,
         usdEvents: usd.count,
+        debts: newDebts.count,
         unreadable,
         reconciled,
       };
     },
     { timeout: 30_000 },
   );
+}
+
+/** Suma los abonos a capital de cada crédito y cierra los que ya se pagaron. */
+async function settleDebts(tx: Client, userId: string) {
+  const [open, payments] = await Promise.all([
+    tx.debt.findMany({
+      where: { userId, closedAt: null, lender: "Sistecrédito" },
+    }),
+    tx.debtPayment.findMany({ where: { userId } }),
+  ]);
+  for (const debt of open) {
+    const own = payments.filter(
+      (p) => p.reference === debt.reference && p.paidAt >= debt.purchasedAt,
+    );
+    const paid = own.reduce((sum, p) => sum + Number(p.capital), 0);
+    if (paid === Number(debt.paidCapital)) continue;
+    await tx.debt.update({
+      where: { id: debt.id },
+      data: {
+        paidCapital: paid,
+        closedAt:
+          paid >= Number(debt.principal) - 1
+            ? new Date(Math.max(...own.map((p) => p.paidAt.getTime())))
+            : null,
+      },
+    });
+  }
 }
 
 /** Aplica las decisiones de `planReconciliation`. Requiere `lockUser` en la misma transacción. */
@@ -77,32 +120,41 @@ export async function reconcile(tx: Client, userId: string) {
     ),
   );
 
-  const [movements, withdrawals, recurring, rules, manual, confirmed, income] =
-    await Promise.all([
-      tx.importedMovement.findMany({
-        where: { userId, occurredAt: { gte: since } },
-      }),
-      tx.usdEvent.findMany({
-        where: { userId, kind: "withdrawal", occurredAt: { gte: since } },
-        orderBy: { occurredAt: "asc" },
-      }),
-      tx.recurringTransaction.findMany({ where: { userId } }),
-      tx.merchantRule.findMany({ where: { userId } }),
-      tx.transactions.findMany({
-        where: { userId, externalId: null, date: { gte: since } },
-        orderBy: { date: "asc" },
-      }),
-      tx.transactions.findMany({
-        where: { userId, verified: true, externalId: { startsWith: "rec:" } },
-        select: { externalId: true },
-      }),
-      tx.category.findMany({
-        where: { OR: [{ userId }, { isDefault: true }], type: "income" },
-        select: { slug: true },
-      }),
-    ]);
+  const [
+    movements,
+    withdrawals,
+    recurring,
+    rules,
+    manual,
+    confirmed,
+    categories,
+  ] = await Promise.all([
+    tx.importedMovement.findMany({
+      where: { userId, occurredAt: { gte: since } },
+    }),
+    tx.usdEvent.findMany({
+      where: { userId, kind: "withdrawal", occurredAt: { gte: since } },
+      orderBy: { occurredAt: "asc" },
+    }),
+    tx.recurringTransaction.findMany({ where: { userId } }),
+    tx.merchantRule.findMany({ where: { userId } }),
+    tx.transactions.findMany({
+      where: { userId, externalId: null, date: { gte: since } },
+      orderBy: { date: "asc" },
+    }),
+    tx.transactions.findMany({
+      where: { userId, verified: true, externalId: { startsWith: "rec:" } },
+      select: { externalId: true },
+    }),
+    tx.category.findMany({
+      where: { OR: [{ userId }, { isDefault: true }], isActive: true },
+      select: { slug: true, type: true },
+    }),
+  ]);
 
-  const incomeSlugs = new Set(income.map((c) => c.slug));
+  const incomeSlugs = new Set(
+    categories.filter((c) => c.type === "income").map((c) => c.slug),
+  );
   const decisions = planReconciliation({
     movements: movements.map((m) => ({ ...m, amount: Number(m.amount) })),
     withdrawals: withdrawals.map((w) => ({
@@ -121,6 +173,7 @@ export async function reconcile(tx: Client, userId: string) {
       confirmed.map((t) => (t.externalId ?? "").slice("rec:".length)),
     ),
     incomeCategory: INCOME_CATEGORY,
+    categories: new Set(categories.map((c) => c.slug)),
   });
 
   const movementById = new Map(movements.map((m) => [m.id, m]));

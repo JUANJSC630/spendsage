@@ -2,9 +2,8 @@
 
 ## Puesta en marcha
 
-1. Aplica la migración **antes** de desplegar el código: `npx prisma migrate deploy`.
-   Agrega tablas y columnas, y convierte montos como `300.000` en `300000`.
-2. Crea la variable `CRON_SECRET` en Vercel (`openssl rand -hex 32`).
+1. Nada que correr a mano: al desplegar en producción, `scripts/migrate-production.mjs` aplica las migraciones pendientes. Si una falla, el despliegue se detiene y sigue la versión anterior.
+2. Opcional: crea `CRON_SECRET` en Vercel (`openssl rand -hex 32`). Sin ella, la TRM y los recurrentes igual se actualizan con cada sincronización del correo.
 3. En **Sueldo** guarda los dólares por pago y el día de pago.
 4. En **Movimientos** toca **Conectar** y sigue los pasos para instalar el script en Gmail.
 
@@ -24,14 +23,27 @@ En este orden, dentro de una transacción con bloqueo por usuario:
 
 1. **Duplicados.** Un aviso de PSE y el del banco se unen por CUS o, con Davivienda, por valor igual en 60 minutos.
 2. **Cuentas propias.** Plata recibida en Nequi a nombre propio y su salida del banco no son ingreso ni gasto.
-3. **Recurrentes.** Si el comercio contiene el texto del recurrente y el valor está entre la mitad y el doble, el estimado se reemplaza por el valor real.
+3. **Recurrentes.** Una transferencia sin nombre se une si el valor es idéntico, la fecha está a 5 días o menos y no hay otra opción posible. Si el comercio contiene el texto del recurrente y el valor está entre la mitad y el doble, el estimado se reemplaza por el valor real.
 4. **Escritas a mano.** Mismo valor y tipo, con hasta un día y medio de diferencia: se marca como confirmada.
 5. **Sueldo.** Un depósito ACH igual a un retiro de PayPal de los 5 días anteriores es ingreso.
-6. **Comercios conocidos.** Usan la categoría elegida antes.
+6. **Comercios conocidos.** Usan la categoría elegida antes o, si no hay, la de `lib/ingest/known-merchants.ts`.
 
 Lo demás queda **por revisar**. Ahí también se puede indicar que un pago corresponde a un recurrente, útil para transferencias sin nombre como un arriendo. Repetir un envío no duplica: cada movimiento, recurrente y mes tiene una clave única.
 
+## Asesor
+
+`/advisor` tiene dos partes:
+
+- **Diagnóstico** (`lib/advisor/diagnose.ts`): reglas fijas sobre los últimos 3 meses completos. No usa IA, así que las cifras siempre se pueden comprobar.
+- **Preguntas** (`lib/advisor/chat.ts`): Claude responde con esos datos y una herramienta de búsqueda de solo lectura, limitada al usuario de la sesión. Máximo 40 preguntas al día. El modelo se cambia con `ADVISOR_MODEL`.
+
+Una vez por semana el script de Gmail envía los tres problemas principales al correo de la persona.
+
+Las deudas salen de los correos de Addi, Sistecrédito y el extracto de Nu. Sistecrédito confirma cada pago y cierra el crédito solo. Addi no, por eso existe el botón "Ya la pagué".
+
 ## Privacidad
+
+- Las preguntas al asesor y un resumen de las finanzas se envían a la API de Anthropic.
 
 - No se guarda el texto de los correos, solo valor, fecha, comercio y tipo. Se quitan cédulas y cuentas.
 - De la clave de conexión solo se guarda el hash. Crear una nueva anula la anterior.
@@ -39,6 +51,7 @@ Lo demás queda **por revisar**. Ahí también se puede indicar que un pago corr
 
 ## Límites conocidos
 
+- Nu no avisa cada compra aprobada, solo el extracto con el pago mínimo.
 - Davivienda no avisa todos los movimientos pequeños. Los pagos por PSE sí llegan.
 - Si un banco cambia el formato, **Movimientos** muestra cuántos correos no se pudieron leer.
 - El salario mínimo se actualiza cada año en `lib/income.ts`. Sin el valor nuevo, **Sueldo** lo avisa.

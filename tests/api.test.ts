@@ -1,12 +1,15 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "@/lib/db";
 import {
+  addiPurchase,
   davivienda,
   nequiBreb,
   nequiPay,
   paypalPayment,
   paypalWithdrawal,
   pse,
+  sisteCredit,
+  sistePayment,
 } from "./fixtures";
 import type { EmailMessage } from "@/lib/ingest/parse";
 
@@ -64,6 +67,9 @@ describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
     await db.ingestToken.deleteMany();
     await db.incomeProfile.deleteMany();
     await db.exchangeRate.deleteMany();
+    await db.debt.deleteMany();
+    await db.debtPayment.deleteMany();
+    await db.advisorUsage.deleteMany();
     await db.category.deleteMany();
     await db.category.createMany({
       data: [
@@ -445,6 +451,118 @@ describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
       expect(await db.transactions.findMany()).toMatchObject([
         { description: "mercado", verified: false, externalId: null },
       ]);
+    });
+  });
+
+  describe("asesor", () => {
+    const seed = (userId: string, description: string) =>
+      db.transactions.create({
+        data: {
+          userId,
+          description,
+          category: "mercado_alimentacion",
+          amount: "70000",
+          date: new Date(),
+        },
+      });
+
+    it("cierra un crédito cuando llega el pago, en cualquier orden", async () => {
+      const token = await connect(ANA);
+      await send(token, [sistePayment("p", "6500", "200.000")]);
+      await send(token, [sisteCredit("s", "6500"), sisteCredit("t", "6501")]);
+      await send(token, [sistePayment("p", "6500", "200.000")]);
+      const debts = await db.debt.findMany({ orderBy: { reference: "asc" } });
+      expect(debts.map((d) => [d.reference, !!d.closedAt])).toEqual([
+        ["6500", true],
+        ["6501", false],
+      ]);
+    });
+
+    it("solo el dueño cierra una deuda", async () => {
+      const { DELETE } = await import("@/app/api/debts/[debtId]/route");
+      const token = await connect(ANA);
+      await send(token, [addiPurchase("a")]);
+      const [debt] = await db.debt.findMany();
+      const ctx = { params: { debtId: debt.id } };
+      as(LUIS);
+      expect((await DELETE(request(), ctx)).status).toBe(404);
+      as(ANA);
+      expect((await DELETE(request(), ctx)).status).toBe(204);
+    });
+
+    it("el modelo solo puede leer los datos de quien pregunta", async () => {
+      const { askAdvisor } = await import("@/lib/advisor/chat");
+      const { getAdvisorData } = await import("@/lib/advisor/load");
+      await seed(ANA, "compra de ana");
+      await seed(LUIS, "compra de luis");
+      const seen: string[] = [];
+      const create = vi.fn(async (params: { messages: unknown }) => {
+        seen.push(JSON.stringify(params));
+        return seen.length === 1
+          ? {
+              stop_reason: "tool_use" as const,
+              content: [
+                {
+                  type: "tool_use" as const,
+                  id: "1",
+                  name: "buscar_transacciones",
+                  input: { texto: "compra", userId: LUIS },
+                },
+              ],
+            }
+          : {
+              stop_reason: "end_turn" as const,
+              content: [{ type: "text" as const, text: "Listo" }],
+            };
+      });
+      const reply = await askAdvisor(
+        ANA,
+        await getAdvisorData(ANA),
+        [{ role: "user", content: "¿En qué gasto?" }],
+        create as never,
+      );
+      expect(reply).toBe("Listo");
+      expect(seen[1]).toContain("compra de ana");
+      expect(seen.join()).not.toContain("compra de luis");
+    });
+
+    it("manda un informe por semana y solo al terminar de sincronizar", async () => {
+      const { POST } = await import("@/app/api/ingest/email/route");
+      const token = await connect(ANA);
+      await db.importedMovement.create({
+        data: {
+          userId: ANA,
+          externalId: "x",
+          source: "davivienda",
+          direction: "out",
+          amount: 900_000,
+          kind: "Retiro",
+          occurredAt: new Date(),
+        },
+      });
+      await seed(ANA, "mercado");
+      const sync = async (last: boolean) =>
+        (
+          await POST(
+            request(
+              { messages: [], last },
+              { authorization: `Bearer ${token}` },
+            ),
+          )
+        ).json();
+      expect((await sync(false)).report).toBeNull();
+      expect((await sync(true)).report.subject).toContain("No se sabe");
+      expect((await sync(true)).report).toBeNull();
+    });
+
+    it("entrega los remitentes solo con la clave", async () => {
+      const { GET } = await import("@/app/api/ingest/email/route");
+      const token = await connect(ANA);
+      expect((await GET(request())).status).toBe(401);
+      const res = await GET(
+        request(undefined, { authorization: `Bearer ${token}` }),
+      );
+      expect((await res.json()).query).toContain("from:soporte@addi.com");
     });
   });
 
