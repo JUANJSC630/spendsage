@@ -565,6 +565,11 @@ describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
               stop_reason: "tool_use" as const,
               content: [
                 {
+                  type: "thinking" as const,
+                  thinking: "",
+                  signature: "firma",
+                },
+                {
                   type: "tool_use" as const,
                   id: "1",
                   name: "buscar_transacciones",
@@ -584,6 +589,10 @@ describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
         create as never,
       );
       expect(reply).toBe("Listo");
+      // Pensar gasta del mismo límite: con 2.000 no quedaba para responder
+      expect(JSON.parse(seen[0]).max_tokens).toBeGreaterThanOrEqual(8000);
+      // Lo que pensó debe volver intacto junto al uso de la herramienta
+      expect(seen[1]).toContain('"signature":"firma"');
       expect(seen[1]).toContain("compra de ana");
       expect(seen.join()).not.toContain("compra de luis");
     });

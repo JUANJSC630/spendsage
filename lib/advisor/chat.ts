@@ -5,8 +5,9 @@ import { bogotaDay, monthRange, parseMonthKey } from "@/lib/period";
 import type { AdvisorData } from "./load";
 import { saveNote } from "./notes";
 
-const MODEL = process.env.ADVISOR_MODEL || "claude-sonnet-5-6";
+const MODEL = process.env.ADVISOR_MODEL || "claude-haiku-5-5";
 const MAX_STEPS = 5;
+const MAX_TOKENS = 8000;
 
 const SYSTEM = `Eres el asesor de finanzas personales dentro de SpendSage. Hablas en español, claro y directo, como alguien de confianza que sabe de números. La persona vive en Colombia y puede cobrar en dólares.
 
@@ -394,13 +395,19 @@ export async function askAdvisor(
   history: { role: "user" | "assistant"; content: string }[],
   create: Create = (params) => anthropic.messages.create(params),
 ) {
+  const system = `${SYSTEM}\n\nDATOS (JSON):\n${JSON.stringify(advisorContext(data))}`;
   const messages: Anthropic.MessageParam[] = [...history];
   for (let step = 0; step < MAX_STEPS; step++) {
     const last = step === MAX_STEPS - 1;
     const response = await create({
       model: MODEL,
-      max_tokens: 2000,
-      system: `${SYSTEM}\n\nDATOS (JSON):\n${JSON.stringify(advisorContext(data))}`,
+      // El modelo siempre piensa antes de responder y eso cuenta en el límite
+      max_tokens: MAX_TOKENS,
+      output_config: { effort: "medium" },
+      // Se repite en cada paso y pregunta: en caché cuesta mucho menos
+      system: [
+        { type: "text", text: system, cache_control: { type: "ephemeral" } },
+      ],
       tools: TOOLS,
       ...(last ? { tool_choice: { type: "none" as const } } : {}),
       messages,
@@ -410,7 +417,8 @@ export async function askAdvisor(
         .flatMap((b) => (b.type === "text" ? b.text : []))
         .join("\n")
         .trim();
-      if (!text) throw new Error("Respuesta vacía del modelo");
+      if (!text)
+        throw new Error(`Respuesta vacía del modelo: ${response.stop_reason}`);
       return text;
     }
     messages.push({ role: "assistant", content: response.content });
