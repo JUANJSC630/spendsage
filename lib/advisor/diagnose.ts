@@ -23,6 +23,19 @@ export interface DiagnoseInput {
   recurring: { description: string; amount: number; category: string }[];
   recurringFixed: number;
   connected: boolean;
+  budgets: { name: string; amount: number; spent: number }[];
+  goals: {
+    name: string;
+    target: number;
+    saved: number;
+    deadline: Date | null;
+    complete: boolean;
+  }[];
+  /** Pagos programados sin marcar. `days` es negativo si ya vencieron. */
+  payments: { description: string; amount: number; days: number }[];
+  staleMailboxes: string[];
+  /** Parte del mes que ya pasó, de 0 a 1. */
+  monthProgress: number;
 }
 
 export interface Finding {
@@ -261,6 +274,107 @@ export function diagnose(input: DiagnoseInput) {
         amount: rises[0].rise,
       });
   }
+
+  const sum = (rows: { amount: number }[]) =>
+    rows.reduce((total, r) => total + r.amount, 0);
+
+  const overdue = input.payments.filter((p) => p.days < 0);
+  if (overdue.length)
+    add({
+      id: "overdue",
+      level: "high",
+      title: `${plural(overdue.length, "pago programado vencido", "pagos programados vencidos")}`,
+      detail: `Suman ${formatCop(sum(overdue))}: ${overdue
+        .slice(0, 3)
+        .map((p) => p.description)
+        .join(", ")}${overdue.length > 3 ? " y otros" : ""}.`,
+      action:
+        "Paga los que falten para no sumar mora y marca los que ya pagaste en Lista de Pagos.",
+      amount: sum(overdue),
+    });
+  const soon = input.payments.filter((p) => p.days >= 0 && p.days <= 7);
+  if (soon.length)
+    add({
+      id: "upcoming",
+      level: "medium",
+      title: `En 7 días vencen ${formatCop(sum(soon))}`,
+      detail: `${plural(soon.length, "pago", "pagos")}: ${soon
+        .slice(0, 3)
+        .map((p) => `${p.description} (${formatCop(p.amount)})`)
+        .join(", ")}${soon.length > 3 ? " y otros" : ""}.`,
+      action: "Aparta esa plata hoy, antes de otros gastos.",
+      amount: sum(soon),
+    });
+
+  const over = input.budgets
+    .filter((b) => b.amount > 0 && b.spent > b.amount)
+    .sort((a, b) => b.spent - b.amount - (a.spent - a.amount));
+  if (over.length) {
+    const excess = over.reduce((t, b) => t + b.spent - b.amount, 0);
+    add({
+      id: "budget-over",
+      level: "medium",
+      title: `Te pasaste en ${plural(over.length, "presupuesto", "presupuestos")}`,
+      detail: `${over
+        .slice(0, 3)
+        .map(
+          (b) => `${b.name}: ${formatCop(b.spent)} de ${formatCop(b.amount)}`,
+        )
+        .join("; ")}.`,
+      action: `No gastes más en ${over[0].name} este mes. Llevas ${formatCop(excess)} de exceso en total.`,
+      amount: excess,
+    });
+  }
+  const fast = input.budgets
+    .filter(
+      (b) =>
+        b.amount > 0 &&
+        b.spent <= b.amount &&
+        input.monthProgress <= 0.8 &&
+        b.spent / b.amount >= 0.5 &&
+        b.spent / b.amount > input.monthProgress + 0.2,
+    )
+    .sort((a, b) => b.spent / b.amount - a.spent / a.amount);
+  if (fast[0])
+    add({
+      id: "budget-fast",
+      level: "medium",
+      title: `${fast[0].name} va muy rápido`,
+      detail: `Ya usaste el ${pct(fast[0].spent, fast[0].amount)} % del presupuesto y va el ${Math.round(input.monthProgress * 100)} % del mes.`,
+      action: `Te quedan ${formatCop(fast[0].amount - fast[0].spent)} para el resto del mes.`,
+      amount: fast[0].amount - fast[0].spent,
+    });
+
+  const late = input.goals
+    .filter((g) => !g.complete && g.deadline && g.target > g.saved)
+    .map((g) => {
+      const months = Math.max(
+        1,
+        ((g.deadline?.getTime() ?? 0) - Date.now()) / (30.44 * 86_400_000),
+      );
+      return { ...g, monthly: (g.target - g.saved) / months };
+    });
+  const needed = late.reduce((t, g) => t + g.monthly, 0);
+  if (input.plan && needed > input.plan.invest)
+    add({
+      id: "goals",
+      level: "medium",
+      title: "Tus metas piden más de lo que puedes ahorrar",
+      detail: `Para cumplirlas a tiempo necesitas ${formatCop(needed)} al mes y tu plan separa ${formatCop(input.plan.invest)}.`,
+      action: `Mueve la fecha de alguna o deja solo la más importante: ${late.map((g) => g.name).join(", ")}.`,
+      amount: needed - input.plan.invest,
+    });
+
+  if (input.staleMailboxes.length)
+    add({
+      id: "stale-mail",
+      level: "high",
+      title: "Un correo dejó de sincronizar",
+      detail: `Hace más de un día que no llega nada de ${input.staleMailboxes.join(", ")}. Lo que ves puede estar incompleto.`,
+      action:
+        "Entra a Movimientos. Si sigue igual, quita ese correo y agrégalo de nuevo.",
+      amount: 0,
+    });
 
   const order = { high: 0, medium: 1, good: 2 };
   findings.sort(

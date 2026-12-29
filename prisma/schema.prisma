@@ -57,6 +57,7 @@ model PaymentItem {
   userId            String
   paymentScheduleId String
   check             Boolean
+  movementId        String? // movimiento del banco que lo confirmó
   amount            String
   date              DateTime
   description       String
@@ -215,6 +216,7 @@ model IncomeProfile {
   funPct             Decimal  @default(20) @db.Decimal(5, 2)
   investPct          Decimal  @default(10) @db.Decimal(5, 2)
   autoApplyRecurring Boolean  @default(true)
+  budgetsMonth       String? // último mes con presupuestos copiados
   buckets            Json     @default("{}")
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
@@ -287,4 +289,14 @@ model AdvisorUsage {
   count  Int    @default(0)
 
   @@id([userId, day])
+}
+
+/// Lo que la persona le cuenta al asesor y los correos no dicen
+model AdvisorNote {
+  id        String   @id @default(uuid())
+  userId    String
+  text      String
+  createdAt DateTime @default(now())
+
+  @@index([userId])
 }

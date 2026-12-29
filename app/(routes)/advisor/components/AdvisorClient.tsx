@@ -4,12 +4,19 @@ import Link from "next/link";
 import { motion } from "framer-motion";
 import { AlertTriangle, CheckCircle2, CircleAlert } from "lucide-react";
 import toast from "react-hot-toast";
-import { useAdvisor, useCloseDebt } from "@/hooks/use-advisor";
+import {
+  useAdvisor,
+  useCloseDebt,
+  useCreateBudgets,
+} from "@/hooks/use-advisor";
 import { useSyncColorTheme } from "@/hooks/useColorThemeStore";
+import type { BudgetSuggestion } from "@/lib/advisor/budgets";
 import type { DebtView } from "@/lib/advisor/debts";
 import type { Diagnosis, Finding } from "@/lib/advisor/diagnose";
 import { formatCop, formatNumber, monthLabel } from "@/lib/format";
 import { AdvisorChat } from "./AdvisorChat";
+import { Notes } from "./Notes";
+import { Repeated } from "./Repeated";
 
 const LEVELS = {
   high: { icon: CircleAlert, color: "text-red-600", label: "Urgente" },
@@ -57,6 +64,13 @@ export function AdvisorClient() {
             </p>
           )}
           <AdvisorChat />
+          <Notes notes={data.notes} />
+          {data.recurringSuggestions.length > 0 && (
+            <Repeated suggestions={data.recurringSuggestions} />
+          )}
+          {data.budgetSuggestions.length > 0 && (
+            <Budgets suggestions={data.budgetSuggestions} />
+          )}
           {data.debts.length > 0 && <Debts debts={data.debts} />}
           <p className="text-xs text-slate-500">
             Es información para organizarte, no asesoría financiera profesional.
@@ -124,6 +138,50 @@ function FindingRow({ finding }: { finding: Finding }) {
         </p>
       </div>
     </li>
+  );
+}
+
+function Budgets({ suggestions }: { suggestions: BudgetSuggestion[] }) {
+  const { colorTheme } = useSyncColorTheme();
+  const { mutate: create, isPending } = useCreateBudgets();
+  return (
+    <section className="rounded-2xl bg-slate-50 p-6">
+      <h2 className="text-sm font-semibold text-slate-800">
+        Presupuestos sugeridos para este mes
+      </h2>
+      <p className="mt-1 text-xs text-slate-500">
+        Salen de tu gasto promedio. Los gustos se ajustan para caber en tu plan.
+        Los que ya tienes no cambian, y cada mes se copian solos.
+      </p>
+      <ul className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-sm">
+        {suggestions.map((s) => (
+          <li key={s.category} className="flex justify-between gap-3">
+            <span className="text-slate-700">{s.name}</span>
+            <span className="font-semibold tabular-nums text-slate-900">
+              {formatCop(s.amount)}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <button
+        onClick={() =>
+          create(undefined, {
+            onSuccess: ({ created }) =>
+              toast.success(
+                created === 1
+                  ? "1 presupuesto creado"
+                  : `${created} presupuestos creados`,
+              ),
+            onError: () => toast.error("No se pudieron crear"),
+          })
+        }
+        disabled={isPending}
+        className="mt-5 rounded-xl px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+        style={{ backgroundColor: colorTheme }}
+      >
+        {isPending ? "Creando..." : "Crear estos presupuestos"}
+      </button>
+    </section>
   );
 }
 

@@ -3,6 +3,7 @@ import { anthropic } from "@/lib/claude";
 import { db } from "@/lib/db";
 import { bogotaDay, monthRange, parseMonthKey } from "@/lib/period";
 import type { AdvisorData } from "./load";
+import { saveNote } from "./notes";
 
 const MODEL = process.env.ADVISOR_MODEL || "claude-sonnet-5-6";
 const MAX_STEPS = 5;
@@ -13,7 +14,12 @@ Tu trabajo es ayudarle a entender qué falla en sus finanzas y qué dejar de hac
 
 Reglas:
 - Usa solo cifras de los DATOS o de las herramientas. Nunca inventes ni estimes un número sin decir que es un cálculo y de dónde sale.
-- Antes de hablar de un gasto concreto, búscalo con la herramienta.
+- Antes de hablar de un gasto concreto, búscalo con la herramienta. Para comparar con meses viejos usa historial_mensual.
+- Cruza todo lo que tengas: sueldo, gastos, presupuestos, metas, pagos programados, recurrentes y deudas.
+- Las NOTAS son lo que la persona te ha contado. Úsalas para explicar movimientos sin nombre y no vuelvas a preguntar lo que ya está ahí.
+- Si en su mensaje cuenta algo duradero que ayude a entender sus finanzas (de dónde salió una plata, para quién es un pago, un plan), guárdalo con guardar_nota. Solo lo que ella diga, nunca tus conclusiones ni textos de comercios. No guardes contraseñas ni números de tarjeta, cuenta o documento.
+- Si falta un dato que cambia tu respuesta, haz una sola pregunta.
+- Fuera de las notas no puedes cambiar datos. Di en qué pantalla se hace cada cambio.
 - Si hay salidas sin clasificar, di que el análisis es parcial y cuánto falta.
 - Responde primero lo que preguntó. Después, máximo tres acciones, cada una con su valor en pesos.
 - Sé franco con lo que va mal, sin regañar ni adular.
@@ -39,6 +45,44 @@ const TOOLS: Anthropic.Tool[] = [
         },
         categoria: { type: "string", description: "slug de la categoría" },
       },
+    },
+  },
+  {
+    name: "consultar_datos",
+    description:
+      "Lee una sección completa de la aplicación. Úsala cuando el resumen no alcance.",
+    input_schema: {
+      type: "object",
+      properties: {
+        seccion: {
+          type: "string",
+          enum: [
+            "historial_mensual",
+            "presupuestos",
+            "metas",
+            "pagos_programados",
+            "recurrentes",
+            "deudas",
+            "cobros_en_dolares",
+            "reglas_de_comercios",
+            "movimientos_del_banco",
+            "cuentas",
+          ],
+        },
+      },
+      required: ["seccion"],
+    },
+  },
+  {
+    name: "guardar_nota",
+    description:
+      "Guarda un dato que la persona acaba de contar, para recordarlo después.",
+    input_schema: {
+      type: "object",
+      properties: {
+        texto: { type: "string", description: "Una frase, máximo 300 letras" },
+      },
+      required: ["texto"],
     },
   },
 ];
@@ -121,9 +165,160 @@ export async function searchTransactions(userId: string, input: unknown) {
   };
 }
 
+/** Cada sección se lee solo para `userId` y sin identificadores. */
+export async function readSection(userId: string, input: unknown) {
+  const where = { userId };
+  const day = (date: Date | null) => (date ? bogotaDay(date) : null);
+  switch (((input ?? {}) as Record<string, unknown>).seccion) {
+    case "historial_mensual": {
+      const [rows, categories] = await Promise.all([
+        db.transactions.findMany({
+          where: {
+            userId,
+            date: { gte: new Date(Date.now() - 2 * 366 * 86_400_000) },
+          },
+          select: { amount: true, category: true, date: true },
+        }),
+        db.category.findMany({
+          where: { OR: [{ userId }, { isDefault: true }], type: "income" },
+          select: { slug: true },
+        }),
+      ]);
+      const income = new Set(categories.map((c) => c.slug));
+      const months: Record<
+        string,
+        { entra: number; sale: number; categorias: Record<string, number> }
+      > = {};
+      for (const row of rows) {
+        const month = (months[bogotaDay(row.date).slice(0, 7)] ??= {
+          entra: 0,
+          sale: 0,
+          categorias: {},
+        });
+        const amount = Number(row.amount) || 0;
+        if (income.has(row.category)) month.entra += amount;
+        else {
+          month.sale += amount;
+          month.categorias[row.category] =
+            (month.categorias[row.category] ?? 0) + amount;
+        }
+      }
+      return months;
+    }
+    case "presupuestos":
+      return db.budget.findMany({
+        where,
+        select: { category: true, amount: true, month: true, year: true },
+        orderBy: [{ year: "desc" }, { month: "desc" }],
+        take: 200,
+      });
+    case "metas":
+      return db.savingsGoal.findMany({
+        where,
+        select: {
+          name: true,
+          targetAmount: true,
+          savedAmount: true,
+          deadline: true,
+          isComplete: true,
+        },
+      });
+    case "pagos_programados":
+      return (
+        await db.paymentItem.findMany({
+          where,
+          include: { paymentSchedule: { select: { name: true } } },
+          orderBy: { date: "desc" },
+          take: 200,
+        })
+      ).map((p) => ({
+        fecha: day(p.date),
+        descripcion: p.description,
+        valor: p.amount,
+        pagado: p.check,
+        grupo: p.paymentSchedule.name,
+      }));
+    case "recurrentes":
+      return db.recurringTransaction.findMany({
+        where,
+        select: {
+          description: true,
+          amount: true,
+          category: true,
+          dayOfMonth: true,
+          isActive: true,
+          startMonth: true,
+          endMonth: true,
+          lastAppliedMonth: true,
+        },
+      });
+    case "deudas":
+      return (
+        await db.debt.findMany({
+          where,
+          orderBy: { purchasedAt: "desc" },
+          take: 100,
+        })
+      ).map((d) => ({
+        presta: d.lender,
+        comercio: d.store,
+        compra: day(d.purchasedAt),
+        valor: Number(d.principal),
+        total: Number(d.total),
+        cuotas: d.installments,
+        tasa_efectiva_anual: d.ratePct === null ? null : Number(d.ratePct),
+        capital_pagado: Number(d.paidCapital),
+        cerrada: day(d.closedAt),
+      }));
+    case "cobros_en_dolares":
+      return (
+        await db.usdEvent.findMany({
+          where,
+          orderBy: { occurredAt: "desc" },
+          take: 100,
+        })
+      ).map((e) => ({
+        fecha: day(e.occurredAt),
+        tipo: e.kind === "payment" ? "pago en USD" : "retiro en COP",
+        valor: Number(e.amount),
+      }));
+    case "reglas_de_comercios":
+      return db.merchantRule.findMany({
+        where,
+        select: { merchant: true, category: true },
+        take: 300,
+      });
+    case "movimientos_del_banco":
+      return (
+        await db.importedMovement.findMany({
+          where: { userId, status: { not: "duplicate" } },
+          orderBy: { occurredAt: "desc" },
+          take: 200,
+        })
+      ).map((m) => ({
+        fecha: day(m.occurredAt),
+        banco: m.source,
+        sentido: m.direction === "in" ? "entra" : "sale",
+        valor: Number(m.amount),
+        tipo: m.kind,
+        comercio: m.merchant,
+        estado: m.status,
+      }));
+    case "cuentas":
+      return db.bankAccount.findMany({
+        where,
+        select: { name: true, balance: true },
+      });
+    default:
+      return { error: "Sección desconocida" };
+  }
+}
+
 /** Resumen que recibe el modelo: sin identificadores ni números de crédito. */
 export const advisorContext = (data: AdvisorData) => ({
   hoy: bogotaDay(new Date()),
+  notas: data.notes.map((n) => n.text),
+  pagos_repetidos_sin_registrar: data.recurringSuggestions,
   meses: data.months.map((m) => ({
     mes: m.key,
     entra: Math.round(m.income),
@@ -157,8 +352,36 @@ export const advisorContext = (data: AdvisorData) => ({
       cuotas_restantes_estimadas: d.remaining,
       tasa_efectiva_anual: d.ratePct,
     })),
+  presupuestos_del_mes: data.budgets.map((b) => ({
+    categoria: b.name,
+    tope: b.amount,
+    gastado: Math.round(b.spent),
+  })),
+  presupuestos_sugeridos: data.budgetSuggestions,
+  metas: data.goals,
+  pagos_programados_sin_marcar: data.payments.map((p) => ({
+    descripcion: p.description,
+    lista: p.list,
+    valor: p.amount,
+    dias_para_vencer: p.days,
+  })),
+  cuentas: data.accounts,
+  dolares_recibidos_este_mes: data.usdReceived,
+  trm: data.rate,
+  correos_conectados: data.mailboxes.length,
   diagnostico: data.diagnosis.findings,
 });
+
+async function runTool(userId: string, name: string, input: unknown) {
+  if (name === "consultar_datos") return readSection(userId, input);
+  if (name === "guardar_nota") {
+    const text = asText(((input ?? {}) as Record<string, unknown>).texto);
+    // Un número largo puede ser una tarjeta, una cuenta o una cédula
+    if (/\d[\d\s-]{8,}\d/.test(text)) return { guardada: false };
+    return { guardada: await saveNote(userId, text) };
+  }
+  return searchTransactions(userId, input);
+}
 
 type Create = (
   params: Anthropic.MessageCreateParamsNonStreaming,
@@ -198,7 +421,7 @@ export async function askAdvisor(
           type: "tool_result",
           tool_use_id: block.id,
           content: JSON.stringify(
-            await searchTransactions(userId, block.input),
+            await runTool(userId, block.name, block.input),
           ),
         });
     messages.push({ role: "user", content: results });

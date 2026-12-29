@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { suggestBudgets } from "@/lib/advisor/budgets";
+import { suggestRecurring } from "@/lib/advisor/recurring";
 import { describeDebt, dueIn } from "@/lib/advisor/debts";
 import {
   diagnose,
@@ -28,6 +30,11 @@ const input = (
   recurring: [],
   recurringFixed: 0,
   connected: true,
+  budgets: [],
+  goals: [],
+  payments: [],
+  staleMailboxes: [],
+  monthProgress: 0.5,
   ...extra,
 });
 const debt = (o = {}) => ({
@@ -120,6 +127,51 @@ describe("diagnóstico", () => {
     });
     expect(diagnose(i).findings[0].title).toBe("Restaurantes subió 100 %");
   });
+  it("cruza presupuestos, pagos, metas y correos", () => {
+    const plan = { net: 5e6, fixed: 35e5, fun: 1e6, invest: 5e5 };
+    const found = ids(
+      input(
+        {
+          categories: [
+            { slug: "a", name: "Ahorro", bucket: "invest", amount: 5e5 },
+          ],
+        },
+        {
+          plan,
+          budgets: [
+            { name: "Restaurantes", amount: 100_000, spent: 180_000 },
+            { name: "Ropa", amount: 100_000, spent: 90_000 },
+            { name: "Mercado", amount: 100_000, spent: 40_000 },
+          ],
+          payments: [
+            { description: "Luz", amount: 80_000, days: -2 },
+            { description: "Agua", amount: 40_000, days: 3 },
+            { description: "Gas", amount: 40_000, days: 20 },
+          ],
+          goals: [
+            {
+              name: "Viaje",
+              target: 9e6,
+              saved: 0,
+              deadline: new Date(Date.now() + 90 * 86_400_000),
+              complete: false,
+            },
+          ],
+          staleMailboxes: ["a@x.co"],
+        },
+      ),
+    );
+    expect(found.sort()).toEqual(
+      [
+        "budget-fast",
+        "budget-over",
+        "goals",
+        "overdue",
+        "stale-mail",
+        "upcoming",
+      ].sort(),
+    );
+  });
   it("no concluye nada sin datos", () => {
     const empty = diagnose(
       input({ income: 0, spending: 0 }, { connected: false }),
@@ -134,4 +186,66 @@ describe("diagnóstico", () => {
         ?.body,
     ).toContain("https://x.test/advisor");
   });
+});
+
+it("propone presupuestos que caben en el plan", () => {
+  const categories = [
+    { slug: "luz", name: "Luz", bucket: "fixed", amount: 150_400 },
+    { slug: "ropa", name: "Ropa", bucket: "fun", amount: 600_000 },
+    { slug: "comer", name: "Comer", bucket: "fun", amount: 400_000 },
+    { slug: "cine", name: "Cine", bucket: "fun", amount: 300_000 },
+    { slug: "chicle", name: "Chicle", bucket: "fun", amount: 500 },
+  ];
+  expect(
+    suggestBudgets({
+      months: [
+        month("2026-10", { categories }),
+        month("2026-11", { categories }),
+      ],
+      existing: [{ category: "cine", amount: 200_000, bucket: "fun" }],
+      recurring: [{ category: "luz", amount: 170_000 }],
+      funLimit: 700_000,
+    }),
+  ).toEqual([
+    { category: "ropa", name: "Ropa", amount: 300_000 },
+    { category: "comer", name: "Comer", amount: 200_000 },
+    { category: "luz", name: "Luz", amount: 170_000 },
+  ]);
+});
+
+it("encuentra pagos que se repiten y no están registrados", () => {
+  const pay = (
+    merchant: string,
+    months: number[],
+    amount: number,
+    category = "servicios_publicos",
+  ) =>
+    months.map((m) => ({
+      merchant,
+      amount: amount + m * 100,
+      occurredAt: new Date(Date.UTC(2026, m - 1, 20, 15)),
+      category,
+    }));
+  const found = suggestRecurring(
+    [
+      ...pay("PSE CELSIA COLOMBIA S.A.", [9, 10], 150_000),
+      ...pay("CELSIA COLOMBIA SAESP · energía", [11], 150_000),
+      ...pay("NETFLIX", [9, 10, 11], 40_000, "suscripciones"),
+      ...pay("TIENDA", [9, 10, 11], 40_000, "mercado_alimentacion"),
+      ...pay("PSE P.A. ADDI", [9, 10, 11], 90_000, "creditos_cuotas"),
+      ...pay("CLARO SAS", [10, 11], 180_000),
+      ...pay("App Davivienda", [9, 10, 11], 600_000),
+    ],
+    [{ description: "Series", matchText: "netflix" }],
+  );
+  expect(found).toEqual([
+    {
+      description: "Celsia Colombia",
+      amount: 151_100,
+      category: "servicios_publicos",
+      dayOfMonth: 20,
+      matchText: "CELSIA COLOMBIA",
+      months: 3,
+    },
+  ]);
 });

@@ -38,12 +38,26 @@ En este orden, dentro de una transacción con bloqueo por usuario:
 
 Lo demás queda **por revisar**. Ahí también se puede indicar que un pago corresponde a un recurrente, útil para transferencias sin nombre como un arriendo. Repetir un envío no duplica: cada movimiento, recurrente y mes tiene una clave única.
 
+## Lo que escribes y lo que se encuentra
+
+| Tú escribes          | Se completa con                                                                      |
+| -------------------- | ------------------------------------------------------------------------------------ |
+| Una transacción      | La confirmación del banco. Queda una sola, con tu descripción y categoría            |
+| Un recurrente        | El valor y la fecha reales, y el nombre del comercio la primera vez que lo confirmas |
+| Un pago programado   | Se marca solo si hay un único movimiento con ese valor a 5 días o menos              |
+| Presupuestos         | El gasto real. Cada mes se copian los del anterior, una vez                          |
+| Notas para el asesor | Explican lo que un correo no dice                                                    |
+
+Al revés, el asesor propone recurrentes y presupuestos a partir de los correos. Nada se crea sin aceptarlo.
+
 ## Asesor
+
+Lee todas las tablas: transacciones, movimientos, presupuestos, metas, pagos programados, recurrentes, deudas, cobros en dólares, reglas, cuentas, sueldo, TRM y notas.
 
 `/advisor` tiene dos partes:
 
 - **Diagnóstico** (`lib/advisor/diagnose.ts`): reglas fijas sobre los últimos 3 meses completos. No usa IA, así que las cifras siempre se pueden comprobar.
-- **Preguntas** (`lib/advisor/chat.ts`): Claude responde con esos datos y una herramienta de búsqueda de solo lectura, limitada al usuario de la sesión. Máximo 40 preguntas al día. El modelo se cambia con `ADVISOR_MODEL`.
+- **Preguntas** (`lib/advisor/chat.ts`): Claude responde con esos datos y herramientas limitadas al usuario de la sesión. Solo puede escribir notas. Máximo 40 preguntas al día. El modelo se cambia con `ADVISOR_MODEL`.
 
 Una vez por semana el script de Gmail envía los tres problemas principales al correo de la persona.
 

@@ -53,6 +53,35 @@ const recurringItem = (o: Record<string, unknown> = {}) => ({
   ...o,
 });
 
+const mail = () => [
+  paypalPayment("p1", "500,00", "2026-10-14T15:00:00Z"),
+  paypalWithdrawal("p2", "1.896.500", "2026-10-14T16:00:00Z"),
+  davivienda("d1", {
+    amount: "1,896,500",
+    kind: "Abono Transferencia ACH",
+    place: "0000000",
+  }),
+  davivienda("d2", {
+    amount: "88,554",
+    kind: "Descuento en Internet (PSE X)",
+    place: "PSE",
+    time: "10:04:00",
+  }),
+  pse("s1", "88.554,00"),
+  davivienda("d3", {
+    amount: "150,000",
+    kind: "Descuento Transferencia",
+    place: "App Davivienda",
+    time: "10:03:00",
+  }),
+  nequiBreb("n1", "Recibiste", "PERSONA PRUEBA"),
+  davivienda("d4", {
+    amount: "97,000",
+    kind: "Compra en Establecimiento",
+    place: "PROVEEDOR INTERNET SAS",
+  }),
+];
+
 describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
   beforeEach(async () => {
     await db.paymentItem.deleteMany();
@@ -68,6 +97,8 @@ describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
     await db.incomeProfile.deleteMany();
     await db.exchangeRate.deleteMany();
     await db.debt.deleteMany();
+    await db.savingsGoal.deleteMany();
+    await db.advisorNote.deleteMany();
     await db.debtPayment.deleteMany();
     await db.advisorUsage.deleteMany();
     await db.category.deleteMany();
@@ -267,35 +298,6 @@ describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
   });
 
   describe("correos del banco", () => {
-    const mail = () => [
-      paypalPayment("p1", "500,00", "2026-10-14T15:00:00Z"),
-      paypalWithdrawal("p2", "1.896.500", "2026-10-14T16:00:00Z"),
-      davivienda("d1", {
-        amount: "1,896,500",
-        kind: "Abono Transferencia ACH",
-        place: "0000000",
-      }),
-      davivienda("d2", {
-        amount: "88,554",
-        kind: "Descuento en Internet (PSE X)",
-        place: "PSE",
-        time: "10:04:00",
-      }),
-      pse("s1", "88.554,00"),
-      davivienda("d3", {
-        amount: "150,000",
-        kind: "Descuento Transferencia",
-        place: "App Davivienda",
-        time: "10:03:00",
-      }),
-      nequiBreb("n1", "Recibiste", "PERSONA PRUEBA"),
-      davivienda("d4", {
-        amount: "97,000",
-        kind: "Compra en Establecimiento",
-        place: "PROVEEDOR INTERNET SAS",
-      }),
-    ];
-
     it("exige una clave válida y vigente", async () => {
       expect((await send("ss_falsa", [])).status).toBe(401);
       const token = await connect(ANA);
@@ -612,6 +614,256 @@ describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
       expect((await sync(true)).report.subject).toContain("No se sabe");
       expect((await sync(true)).report).toBeNull();
       expect((await sync(true, second)).report).toBeNull();
+    });
+
+    it("ninguna sección muestra datos de otra persona", async () => {
+      const { readSection } = await import("@/lib/advisor/chat");
+      const { getAdvisorData } = await import("@/lib/advisor/load");
+      await seed(LUIS, "secreto");
+      await db.budget.create({
+        data: {
+          userId: LUIS,
+          category: "secreto",
+          amount: "1",
+          period: "monthly",
+          month: 1,
+          year: 2027,
+        },
+      });
+      await db.savingsGoal.create({
+        data: { userId: LUIS, name: "secreto", targetAmount: "1" },
+      });
+      await db.recurringTransaction.create({
+        data: {
+          userId: LUIS,
+          ...recurringItem({ description: "secreto" }),
+        } as never,
+      });
+      await db.merchantRule.create({
+        data: { userId: LUIS, merchant: "secreto", category: "x" },
+      });
+      const token = await connect(LUIS);
+      await send(token, [...mail(), addiPurchase("ad")]);
+      for (const seccion of [
+        "historial_mensual",
+        "presupuestos",
+        "metas",
+        "pagos_programados",
+        "recurrentes",
+        "deudas",
+        "cobros_en_dolares",
+        "reglas_de_comercios",
+        "movimientos_del_banco",
+        "cuentas",
+      ]) {
+        const own = await readSection(ANA, { seccion, userId: LUIS });
+        expect([seccion, Object.keys(own).length]).toEqual([seccion, 0]);
+      }
+      expect(
+        Object.keys(await readSection(LUIS, { seccion: "metas" })),
+      ).toHaveLength(1);
+      expect(JSON.stringify(await getAdvisorData(ANA))).not.toContain(
+        "secreto",
+      );
+    });
+
+    it("marca un pago programado cuando el banco lo confirma", async () => {
+      const list = await db.listPaymentSchedule.create({
+        data: { userId: ANA, name: "L" },
+      });
+      const schedule = await db.paymentSchedule.create({
+        data: {
+          userId: ANA,
+          name: "S",
+          fromDate: new Date(),
+          toDate: new Date(),
+          listPaymentScheduleId: list.id,
+        },
+      });
+      const item = (description: string, amount: string) =>
+        db.paymentItem.create({
+          data: {
+            userId: ANA,
+            description,
+            amount,
+            check: false,
+            date: new Date(),
+            paymentScheduleId: schedule.id,
+          },
+        });
+      await item("luz", "81000");
+      await item("dudoso 1", "50000");
+      await item("dudoso 2", "50000");
+      const move = (externalId: string, amount: number) =>
+        db.importedMovement.create({
+          data: {
+            userId: ANA,
+            externalId,
+            source: "nequi",
+            direction: "out",
+            amount,
+            kind: "Pago",
+            occurredAt: new Date(),
+          },
+        });
+      await move("1", 81_000);
+      await move("2", 50_000);
+      const token = await connect(ANA);
+      await send(token, []);
+      const done = () => db.paymentItem.findMany({ where: { check: true } });
+      expect(await done()).toMatchObject([{ description: "luz" }]);
+      await db.paymentItem.updateMany({ data: { check: false } });
+      await send(token, []);
+      expect(await done()).toEqual([]);
+    });
+
+    it("copia los presupuestos una vez y respeta los existentes", async () => {
+      const { POST } = await import("@/app/api/advisor/organize/route");
+      const { today } = await import("@/lib/period");
+      const { year, month } = today();
+      const previous = month === 1 ? [year - 1, 12] : [year, month - 1];
+      await db.incomeProfile.create({ data: { userId: ANA } });
+      await db.budget.create({
+        data: {
+          userId: ANA,
+          category: "mercado_alimentacion",
+          amount: "500000",
+          period: "monthly",
+          year: previous[0],
+          month: previous[1],
+        },
+      });
+      const token = await connect(ANA);
+      await send(token, []);
+      const current = { where: { userId: ANA, year, month } };
+      expect(await db.budget.findMany(current)).toMatchObject([
+        { amount: "500000" },
+      ]);
+      await db.budget.deleteMany(current);
+      await send(token, []);
+      expect(await db.budget.count(current)).toBe(0);
+
+      const spend = (category: string) =>
+        db.transactions.create({
+          data: {
+            userId: ANA,
+            category,
+            description: "x",
+            amount: "90000",
+            date: new Date(Date.UTC(previous[0], previous[1] - 1, 15)),
+          },
+        });
+      await spend("telecomunicaciones");
+      as(ANA);
+      expect(await (await POST()).json()).toEqual({ created: 1 });
+      expect(await (await POST()).json()).toEqual({ created: 0 });
+    });
+
+    it("lo que cuenta la persona queda guardado y es solo suyo", async () => {
+      const { askAdvisor } = await import("@/lib/advisor/chat");
+      const { getAdvisorData } = await import("@/lib/advisor/load");
+      const notes = await import("@/app/api/advisor/notes/route");
+      const oneNote = await import("@/app/api/advisor/notes/[noteId]/route");
+      const save = async (texto: string) => {
+        let step = 0;
+        const create = async () =>
+          step++
+            ? {
+                stop_reason: "end_turn",
+                content: [{ type: "text", text: "ok" }],
+              }
+            : {
+                stop_reason: "tool_use",
+                content: [
+                  {
+                    type: "tool_use",
+                    id: "1",
+                    name: "guardar_nota",
+                    input: { texto },
+                  },
+                ],
+              };
+        await askAdvisor(
+          ANA,
+          await getAdvisorData(ANA),
+          [{ role: "user", content: "x" }],
+          create as never,
+        );
+      };
+      await save("El depósito de noviembre fue un préstamo");
+      await save("mi tarjeta es 4111 1111 1111 1111");
+      as(ANA);
+      expect(
+        (await notes.POST(request({ text: "El giro es para mi mamá" }))).status,
+      ).toBe(200);
+      const saved = await db.advisorNote.findMany({
+        orderBy: { createdAt: "asc" },
+      });
+      expect(saved.map((n) => n.text)).toEqual([
+        "El depósito de noviembre fue un préstamo",
+        "El giro es para mi mamá",
+      ]);
+      expect((await getAdvisorData(ANA)).notes).toHaveLength(2);
+      expect((await getAdvisorData(LUIS)).notes).toHaveLength(0);
+      const ctx = { params: { noteId: saved[0].id } };
+      as(LUIS);
+      expect((await oneNote.DELETE(request(), ctx)).status).toBe(404);
+      as(ANA);
+      expect((await oneNote.DELETE(request(), ctx)).status).toBe(204);
+    });
+
+    it("escribir a mano algo ya importado no lo duplica", async () => {
+      const token = await connect(ANA);
+      await db.merchantRule.create({
+        data: {
+          userId: ANA,
+          merchant: "TIENDA EJEMPLO",
+          category: "mercado_alimentacion",
+        },
+      });
+      await send(token, [nequiPay("a", "Tienda Ejemplo", "50.000")]);
+      expect(await db.transactions.count()).toBe(1);
+      const type = (description: string, amount: string) =>
+        db.transactions.create({
+          data: {
+            userId: ANA,
+            description,
+            amount,
+            category: "telecomunicaciones",
+            date: new Date("2026-10-15T05:00:00Z"),
+          },
+        });
+      await type("lo que yo escribí", "50000");
+      await type("otra compra", "70000");
+      await send(token, []);
+      await send(token, [nequiPay("a", "Tienda Ejemplo", "50.000")]);
+      expect(
+        await db.transactions.findMany({ orderBy: { amount: "asc" } }),
+      ).toMatchObject([
+        {
+          description: "lo que yo escribí",
+          category: "telecomunicaciones",
+          verified: true,
+        },
+        { description: "otra compra", verified: false },
+      ]);
+    });
+
+    it("aprende el comercio de un recurrente al confirmarlo", async () => {
+      const { PATCH } = await import("@/app/api/movements/[movementId]/route");
+      const item = await db.recurringTransaction.create({
+        data: { userId: ANA, ...recurringItem() } as never,
+      });
+      const token = await connect(ANA);
+      await send(token, [nequiPay("a", "Proveedor Raro", "88.000")]);
+      const [m] = await db.importedMovement.findMany();
+      as(ANA);
+      await PATCH(request({ action: "recurring", recurringId: item.id }), {
+        params: { movementId: m.id },
+      });
+      expect(await db.recurringTransaction.findMany()).toMatchObject([
+        { matchText: "PROVEEDOR RARO" },
+      ]);
     });
 
     it("entrega los remitentes solo con la clave", async () => {

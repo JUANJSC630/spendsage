@@ -15,3 +15,19 @@ UPDATE "ImportedMovement" m SET "connectionId" = t."id" FROM "IngestToken" t WHE
 UPDATE "UsdEvent" m SET "connectionId" = t."id" FROM "IngestToken" t WHERE t."userId" = m."userId";
 UPDATE "Debt" m SET "connectionId" = t."id" FROM "IngestToken" t WHERE t."userId" = m."userId";
 UPDATE "DebtPayment" m SET "connectionId" = t."id" FROM "IngestToken" t WHERE t."userId" = m."userId";
+
+-- Movimiento del banco que confirmó un pago programado
+ALTER TABLE "PaymentItem" ADD COLUMN "movementId" TEXT;
+-- Último mes en que se copiaron los presupuestos
+ALTER TABLE "IncomeProfile" ADD COLUMN "budgetsMonth" TEXT;
+
+-- Lo que la persona le cuenta al asesor
+CREATE TABLE "AdvisorNote" (
+    "id" TEXT NOT NULL,
+    "userId" TEXT NOT NULL,
+    "text" TEXT NOT NULL,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "AdvisorNote_pkey" PRIMARY KEY ("id")
+);
+CREATE INDEX "AdvisorNote_userId_idx" ON "AdvisorNote"("userId");

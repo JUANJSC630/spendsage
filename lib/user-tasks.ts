@@ -2,6 +2,7 @@ import { getAdvisorData } from "@/lib/advisor/load";
 import { reportText } from "@/lib/advisor/diagnose";
 import { db } from "@/lib/db";
 import { lockUser } from "@/lib/ingest/store";
+import { carryBudgets } from "@/lib/organize";
 import { today } from "@/lib/period";
 import { applyRecurring } from "@/lib/recurring";
 import { getRates } from "@/lib/trm";
@@ -29,6 +30,7 @@ export async function runUserTasks(
     await getRates();
     const profile = await db.incomeProfile.findUnique({ where: { userId } });
     if (profile?.autoApplyRecurring) await applyDueRecurring(userId);
+    await db.$transaction((tx) => carryBudgets(tx, userId));
 
     if (!sync) return null;
     const { origin } = sync;

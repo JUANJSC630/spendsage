@@ -9,10 +9,14 @@ export async function GET() {
   try {
     const { userId } = auth();
     if (!userId) return unauthorized();
-    const { diagnosis, debts } = await getAdvisorData(userId);
+    const { diagnosis, debts, budgetSuggestions, recurringSuggestions, notes } =
+      await getAdvisorData(userId);
     return NextResponse.json({
       diagnosis,
       debts: debts.filter((d) => d.active),
+      budgetSuggestions,
+      recurringSuggestions,
+      notes,
     });
   } catch (e) {
     return errorResponse("ADVISOR_GET", e);

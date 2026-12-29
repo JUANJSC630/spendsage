@@ -153,6 +153,8 @@ export const ingestSchema = z.object({
     .max(50),
 });
 
+export const advisorNoteSchema = z.object({ text: text(300) });
+
 export const advisorChatSchema = z.object({
   messages: z
     .array(

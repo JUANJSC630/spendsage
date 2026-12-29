@@ -3,13 +3,17 @@ import { bucketOf, minWage, planMonth, type Bucket } from "@/lib/income";
 import { isRecurringInMonth } from "@/lib/ingest/reconcile";
 import {
   bogotaMonth,
+  daysInMonth,
   monthKey,
   monthRange,
   parseMonthKey,
   today,
 } from "@/lib/period";
+import { daysUntil } from "@/lib/organize";
 import { getSalaryMonth } from "@/lib/salary";
+import { suggestBudgets } from "./budgets";
 import { addMonths, describeDebt } from "./debts";
+import { suggestRecurring } from "./recurring";
 import { diagnose, type MonthData } from "./diagnose";
 
 const MONTHS_BACK = 3;
@@ -31,8 +35,15 @@ export async function getAdvisorData(userId: string) {
     categories,
     recurring,
     debts,
-    connected,
+    connections,
     salary,
+    budgetRows,
+    goalRows,
+    paymentRows,
+    accounts,
+    ruleCount,
+    notes,
+    history,
   ] = await Promise.all([
     db.transactions.findMany({
       where: { userId, date: { gte: start } },
@@ -55,9 +66,66 @@ export async function getAdvisorData(userId: string) {
       orderBy: { purchasedAt: "desc" },
       take: 100,
     }),
-    db.ingestToken.count({ where: { userId, lastUsedAt: { not: null } } }),
+    db.ingestToken.findMany({
+      where: { userId, lastUsedAt: { not: null } },
+      select: { account: true, lastUsedAt: true, unreadable: true },
+    }),
     getSalaryMonth(userId, now.year, now.month),
+    db.budget.findMany({
+      where: { userId, year: now.year, month: now.month },
+    }),
+    db.savingsGoal.findMany({ where: { userId } }),
+    db.paymentItem.findMany({
+      where: {
+        userId,
+        check: false,
+        date: { lt: new Date(Date.now() + 35 * 86_400_000) },
+      },
+      include: {
+        paymentSchedule: {
+          select: {
+            name: true,
+            listPaymentSchedule: { select: { name: true } },
+          },
+        },
+      },
+      orderBy: { date: "asc" },
+      take: 200,
+    }),
+    db.bankAccount.findMany({
+      where: { userId },
+      select: { name: true, balance: true },
+    }),
+    db.merchantRule.count({ where: { userId } }),
+    db.advisorNote.findMany({
+      where: { userId },
+      select: { id: true, text: true },
+      orderBy: { createdAt: "asc" },
+    }),
+    db.importedMovement.findMany({
+      where: {
+        userId,
+        direction: "out",
+        status: "imported",
+        occurredAt: { gte: new Date(Date.now() - 200 * 86_400_000) },
+      },
+      select: {
+        merchant: true,
+        amount: true,
+        occurredAt: true,
+        transactionId: true,
+      },
+    }),
   ]);
+
+  const linked = await db.transactions.findMany({
+    where: {
+      userId,
+      id: { in: history.flatMap((m) => m.transactionId ?? []) },
+    },
+    select: { id: true, category: true },
+  });
+  const categoryOf = new Map(linked.map((t) => [t.id, t.category]));
 
   const info = new Map(categories.map((c) => [c.slug, c]));
   const buckets: Record<string, Bucket> = salary.profile.buckets;
@@ -142,7 +210,62 @@ export async function getAdvisorData(userId: string) {
       category: r.category,
     }));
 
+  const currentMonth = months[months.length - 1];
+  const budgets = budgetRows.map((b) => ({
+    category: b.category,
+    name: info.get(b.category)?.name ?? b.category,
+    bucket: bucketOf(b.category, buckets),
+    amount: Number(b.amount) || 0,
+    spent:
+      currentMonth.categories.find((c) => c.slug === b.category)?.amount ?? 0,
+  }));
+  const goals = goalRows.map((g) => ({
+    name: g.name,
+    target: Number(g.targetAmount) || 0,
+    saved: Number(g.savedAmount) || 0,
+    deadline: g.deadline,
+    complete: g.isComplete,
+  }));
+  const payments = paymentRows.map((p) => ({
+    description: p.description,
+    list: `${p.paymentSchedule.listPaymentSchedule.name}, ${p.paymentSchedule.name}`,
+    amount: Number(p.amount) || 0,
+    days: daysUntil(p.date),
+  }));
+  const staleMailboxes = connections
+    .filter(
+      (c) => c.lastUsedAt && Date.now() - c.lastUsedAt.getTime() > 86_400_000,
+    )
+    .map((c) => c.account ?? "un correo conectado");
+  const completeMonths = months
+    .slice(0, -1)
+    .filter((m) => m.categories.length > 0);
+
   return {
+    notes,
+    recurringSuggestions: suggestRecurring(
+      history.map((m) => ({
+        merchant: m.merchant,
+        amount: Number(m.amount),
+        occurredAt: m.occurredAt,
+        category: categoryOf.get(m.transactionId ?? "") ?? null,
+      })),
+      recurring,
+    ),
+    budgets,
+    goals,
+    payments,
+    accounts,
+    ruleCount,
+    mailboxes: connections,
+    usdReceived: salary.usdReceived,
+    rate: salary.rate,
+    budgetSuggestions: suggestBudgets({
+      months: completeMonths,
+      existing: budgets,
+      recurring: activeRecurring,
+      funLimit: plan?.fun ?? null,
+    }),
     months,
     debts: debtViews,
     plan,
@@ -153,7 +276,12 @@ export async function getAdvisorData(userId: string) {
       plan,
       recurring: activeRecurring,
       recurringFixed: salary.fixedRecurring,
-      connected: connected > 0 || transactions.length > 0,
+      connected: connections.length > 0 || transactions.length > 0,
+      budgets,
+      goals,
+      payments,
+      staleMailboxes,
+      monthProgress: now.day / daysInMonth(now.year, now.month),
     }),
   };
 }

@@ -1,7 +1,13 @@
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
+import { settlePaymentItems } from "@/lib/organize";
 import { recurringExternalId } from "@/lib/recurring";
-import { bogotaMonth, monthRange, parseMonthKey } from "@/lib/period";
+import {
+  bogotaDay,
+  bogotaMonth,
+  monthRange,
+  parseMonthKey,
+} from "@/lib/period";
 import {
   normalizeText,
   parseEmail,
@@ -144,6 +150,8 @@ export async function ingestEmails(
       });
       if (newDebts.count || newPayments.count) await settleDebts(tx, userId);
       const reconciled = await reconcile(tx, userId);
+      await mergeTyped(tx, userId);
+      const paymentsDone = await settlePaymentItems(tx, userId);
       return {
         received: messages.length,
         movements: created.count,
@@ -151,6 +159,7 @@ export async function ingestEmails(
         debts: newDebts.count,
         unreadable,
         reconciled,
+        paymentsDone,
       };
     },
     { timeout: 30_000 },
@@ -180,6 +189,58 @@ async function settleDebts(tx: Client, userId: string) {
             ? new Date(Math.max(...own.map((p) => p.paidAt.getTime())))
             : null,
       },
+    });
+  }
+}
+
+/**
+ * La persona escribió a mano algo que ya se había importado. Queda una sola
+ * transacción: su descripción y categoría, con la confirmación del banco.
+ */
+async function mergeTyped(tx: Client, userId: string) {
+  const since = new Date(Date.now() - WINDOW_DAYS * 86_400_000);
+  const typed = await tx.transactions.findMany({
+    where: { userId, externalId: null, date: { gte: since } },
+  });
+  if (!typed.length) return;
+  const [imported, categories] = await Promise.all([
+    tx.transactions.findMany({
+      where: {
+        userId,
+        externalId: { startsWith: "mov:" },
+        date: { gte: since },
+      },
+    }),
+    tx.category.findMany({
+      where: { OR: [{ userId }, { isDefault: true }], type: "income" },
+      select: { slug: true },
+    }),
+  ]);
+  const income = new Set(categories.map((c) => c.slug));
+  const matches = (
+    a: { amount: string; date: Date; category: string },
+    b: { amount: string; date: Date; category: string },
+  ) =>
+    Number(a.amount) === Number(b.amount) &&
+    bogotaDay(a.date) === bogotaDay(b.date) &&
+    income.has(a.category) === income.has(b.category);
+
+  for (const own of typed) {
+    const options = imported.filter(
+      (t) => matches(own, t) && own.createdAt > t.createdAt,
+    );
+    // Con más de una opción podrían ser compras distintas
+    if (options.length !== 1) continue;
+    if (typed.filter((t) => matches(t, options[0])).length !== 1) continue;
+    const movementId = (options[0].externalId ?? "").slice("mov:".length);
+    await tx.transactions.delete({ where: { id: options[0].id } });
+    await tx.transactions.update({
+      where: { id: own.id },
+      data: { verified: true, externalId: adoptedExternalId(movementId) },
+    });
+    await tx.importedMovement.updateMany({
+      where: { id: movementId, userId },
+      data: { transactionId: own.id },
     });
   }
 }
@@ -453,6 +514,12 @@ export async function reviewMovement(
         if (linked) await unlink(tx, linked, movement.id);
         const month = bogotaMonth(movement.occurredAt);
         const id = await confirmRecurring(tx, userId, item, month, movement);
+        // Aprende el nombre del comercio para el próximo mes
+        if (!item.matchText && !isGeneric(movement.merchant))
+          await tx.recurringTransaction.update({
+            where: { id: item.id },
+            data: { matchText: normalizeText(movement.merchant).slice(0, 80) },
+          });
         await tx.importedMovement.update({
           where: { id: movement.id },
           data: { status: "imported", transactionId: id },
