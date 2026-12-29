@@ -53,6 +53,14 @@ The application uses the following main models:
 - **PaymentSchedule**: Individual payment schedules
 - **PaymentItem**: Individual payment items within a schedule
 
+## Salary, bank import and reconciliation
+
+- **Salary** (`/salary`): turns a weekly USD salary into spendable COP using the official TRM, the real PayPal spread, withdrawal fees and PILA, then compares a 70-20-10 plan with actual spending.
+- **Movements** (`/movements`): bank notification emails become transactions, without duplicates.
+- **Recurring**: optional start and end month, bank confirmation by merchant text, and JSON import.
+
+Setup and design notes: [docs/salary-and-bank-import.md](docs/salary-and-bank-import.md).
+
 ## Installation and Setup
 
 ```bash

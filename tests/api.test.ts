@@ -1,0 +1,508 @@
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { db } from "@/lib/db";
+import {
+  davivienda,
+  nequiBreb,
+  nequiPay,
+  paypalPayment,
+  paypalWithdrawal,
+  pse,
+} from "./fixtures";
+import type { EmailMessage } from "@/lib/ingest/parse";
+
+/**
+ * Corre contra un PostgreSQL desechable con las migraciones aplicadas:
+ * TEST_DATABASE=1 DATABASE_URL=postgresql://... yarn test
+ * BORRA los datos de las tablas que usa. Nunca apuntar a la base real.
+ */
+const session = vi.hoisted(() => ({ userId: null as string | null }));
+vi.mock("@clerk/nextjs/server", () => ({ auth: () => session }));
+
+const as = (userId: string | null) => (session.userId = userId);
+const request = (body?: unknown, headers?: Record<string, string>) =>
+  new Request("http://test.local/api", {
+    method: "POST",
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+const ANA = "user_ana";
+const LUIS = "user_luis";
+const date = "2026-10-15T15:00:00.000Z";
+
+async function connect(userId: string) {
+  as(userId);
+  const { POST } = await import("@/app/api/ingest/token/route");
+  return ((await (await POST()).json()) as { token: string }).token;
+}
+
+async function send(token: string, messages: EmailMessage[]) {
+  as(null);
+  const { POST } = await import("@/app/api/ingest/email/route");
+  return POST(request({ messages }, { authorization: `Bearer ${token}` }));
+}
+
+const recurringItem = (o: Record<string, unknown> = {}) => ({
+  description: "Internet ejemplo",
+  amount: "90000",
+  category: "telecomunicaciones",
+  dayOfMonth: 10,
+  ...o,
+});
+
+describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
+  beforeEach(async () => {
+    await db.paymentItem.deleteMany();
+    await db.paymentSchedule.deleteMany();
+    await db.listPaymentSchedule.deleteMany();
+    await db.transactions.deleteMany();
+    await db.budget.deleteMany();
+    await db.recurringTransaction.deleteMany();
+    await db.importedMovement.deleteMany();
+    await db.merchantRule.deleteMany();
+    await db.usdEvent.deleteMany();
+    await db.ingestToken.deleteMany();
+    await db.incomeProfile.deleteMany();
+    await db.exchangeRate.deleteMany();
+    await db.category.deleteMany();
+    await db.category.createMany({
+      data: [
+        {
+          name: "Freelance",
+          slug: "ingreso_freelance",
+          type: "income",
+          isDefault: true,
+        },
+        { name: "Mercado", slug: "mercado_alimentacion", isDefault: true },
+        { name: "Internet", slug: "telecomunicaciones", isDefault: true },
+      ],
+    });
+  });
+  afterAll(() => db.$disconnect());
+
+  describe("cada quien ve y cambia solo lo suyo", () => {
+    it("el cuerpo no puede elegir otro usuario", async () => {
+      const { POST } = await import("@/app/api/transactions/route");
+      as(ANA);
+      const res = await POST(
+        request({
+          userId: LUIS,
+          category: "x",
+          description: "y",
+          amount: "300.000",
+          date,
+        }),
+      );
+      expect(res.status).toBe(200);
+      expect(await db.transactions.findMany()).toMatchObject([
+        { userId: ANA, amount: "300000" },
+      ]);
+    });
+
+    it("rechaza montos y cuerpos inválidos", async () => {
+      const { POST } = await import("@/app/api/transactions/route");
+      as(ANA);
+      for (const amount of ["-5", "abc", "", "NaN"])
+        expect(
+          (
+            await POST(
+              request({ category: "x", description: "y", amount, date }),
+            )
+          ).status,
+        ).toBe(400);
+      expect((await POST(request())).status).toBe(400);
+    });
+
+    it("no borra ni edita una transacción ajena", async () => {
+      const route =
+        await import("@/app/api/transactions/[transactionId]/route");
+      const row = await db.transactions.create({
+        data: {
+          userId: ANA,
+          category: "x",
+          description: "y",
+          amount: "1",
+          date: new Date(date),
+        },
+      });
+      const ctx = { params: { transactionId: row.id } };
+      as(LUIS);
+      expect((await route.DELETE(request(), ctx)).status).toBe(404);
+      expect(
+        (await route.PATCH(request({ amount: "9" }), ctx)).status,
+      ).toBeGreaterThanOrEqual(400);
+      as(ANA);
+      expect(
+        (await route.PATCH(request({ amount: "9", userId: LUIS }), ctx)).status,
+      ).toBe(200);
+      expect(await db.transactions.findMany()).toMatchObject([
+        { userId: ANA, amount: "9" },
+      ]);
+      expect((await route.DELETE(request(), ctx)).status).toBeLessThan(300);
+    });
+
+    it("protege listas, grupos y pagos programados", async () => {
+      const list = await db.listPaymentSchedule.create({
+        data: { userId: ANA, name: "L" },
+      });
+      const schedule = await db.paymentSchedule.create({
+        data: {
+          userId: ANA,
+          name: "S",
+          fromDate: new Date(date),
+          toDate: new Date(date),
+          listPaymentScheduleId: list.id,
+        },
+      });
+      const item = await db.paymentItem.create({
+        data: {
+          userId: ANA,
+          description: "P",
+          amount: "1",
+          check: false,
+          date: new Date(date),
+          paymentScheduleId: schedule.id,
+        },
+      });
+      const lists =
+        await import("@/app/api/list-payment-schedule/[listPaymentScheduleId]/route");
+      const schedules =
+        await import("@/app/api/payment-schedule/[paymentScheduleId]/route");
+      const createSchedule = await import("@/app/api/payment-schedule/route");
+      const items =
+        await import("@/app/api/payment-schedule/[paymentScheduleId]/payment-item/route");
+      const oneItem =
+        await import("@/app/api/payment-schedule/[paymentScheduleId]/payment-item/[paymentItemId]/route");
+      const inSchedule = { params: { paymentScheduleId: schedule.id } };
+      const onItem = {
+        params: { paymentScheduleId: schedule.id, paymentItemId: item.id },
+      };
+      const newItem = { description: "Q", amount: "2", date };
+
+      as(LUIS);
+      const attempts = [
+        await lists.DELETE(request(), {
+          params: { listPaymentScheduleId: list.id },
+        }),
+        await schedules.DELETE(request(), inSchedule),
+        await createSchedule.POST(
+          request({
+            name: "Z",
+            fromDate: date,
+            toDate: date,
+            listPaymentScheduleId: list.id,
+          }),
+        ),
+        await items.POST(request(newItem), inSchedule),
+        await oneItem.PATCH(request({ check: true }), onItem),
+        await oneItem.DELETE(request(), onItem),
+      ];
+      for (const res of attempts) expect(res.status).toBe(404);
+      expect(await db.paymentItem.findMany()).toMatchObject([
+        { id: item.id, check: false },
+      ]);
+
+      as(ANA);
+      expect((await items.POST(request(newItem), inSchedule)).status).toBe(200);
+      expect(
+        (await oneItem.PATCH(request({ check: true }), onItem)).status,
+      ).toBe(200);
+      expect(await db.paymentItem.count({ where: { check: true } })).toBe(1);
+    });
+  });
+
+  describe("recurrentes", () => {
+    it("aplicar dos veces a la vez no duplica", async () => {
+      const { POST } =
+        await import("@/app/api/recurring-transactions/apply/route");
+      await db.recurringTransaction.create({
+        data: { userId: ANA, ...recurringItem({ dayOfMonth: 31 }) } as never,
+      });
+      as(ANA);
+      const body = { month: 2, year: 2027 };
+      await Promise.all([POST(request(body)), POST(request(body))]);
+      await POST(request(body));
+      expect(await db.transactions.findMany()).toMatchObject([
+        { amount: "90000", date: new Date("2027-02-28T17:00:00Z") },
+      ]);
+      await POST(request({ month: 3, year: 2027 }));
+      expect(await db.transactions.count()).toBe(2);
+    });
+
+    it("respeta el mes final", async () => {
+      const { POST } =
+        await import("@/app/api/recurring-transactions/apply/route");
+      await db.recurringTransaction.create({
+        data: {
+          userId: ANA,
+          ...recurringItem({ endMonth: "2027-02" }),
+        } as never,
+      });
+      as(ANA);
+      await POST(request({ month: 3, year: 2027 }));
+      expect(await db.transactions.count()).toBe(0);
+    });
+
+    it("importa una lista y repetirla solo actualiza", async () => {
+      const { POST } =
+        await import("@/app/api/recurring-transactions/import/route");
+      as(ANA);
+      const items = [recurringItem(), recurringItem({ description: "Luz" })];
+      expect(await (await POST(request({ items }))).json()).toEqual({
+        created: 2,
+        updated: 0,
+      });
+      expect(await (await POST(request({ items }))).json()).toEqual({
+        created: 0,
+        updated: 2,
+      });
+      expect(await db.recurringTransaction.count()).toBe(2);
+    });
+  });
+
+  describe("correos del banco", () => {
+    const mail = () => [
+      paypalPayment("p1", "500,00", "2026-10-14T15:00:00Z"),
+      paypalWithdrawal("p2", "1.896.500", "2026-10-14T16:00:00Z"),
+      davivienda("d1", {
+        amount: "1,896,500",
+        kind: "Abono Transferencia ACH",
+        place: "0000000",
+      }),
+      davivienda("d2", {
+        amount: "88,554",
+        kind: "Descuento en Internet (PSE X)",
+        place: "PSE",
+        time: "10:04:00",
+      }),
+      pse("s1", "88.554,00"),
+      davivienda("d3", {
+        amount: "150,000",
+        kind: "Descuento Transferencia",
+        place: "App Davivienda",
+        time: "10:03:00",
+      }),
+      nequiBreb("n1", "Recibiste", "PERSONA PRUEBA"),
+      davivienda("d4", {
+        amount: "97,000",
+        kind: "Compra en Establecimiento",
+        place: "PROVEEDOR INTERNET SAS",
+      }),
+    ];
+
+    it("exige una clave válida y vigente", async () => {
+      expect((await send("ss_falsa", [])).status).toBe(401);
+      const old = await connect(ANA);
+      const token = await connect(ANA);
+      expect((await send(old, [])).status).toBe(401);
+      expect((await send(token, [])).status).toBe(200);
+      expect(JSON.stringify(await db.ingestToken.findMany())).not.toContain(
+        token,
+      );
+    });
+
+    it("concilia todo una sola vez aunque el envío se repita", async () => {
+      await db.recurringTransaction.create({
+        data: {
+          userId: ANA,
+          ...recurringItem({ matchText: "proveedor internet" }),
+        } as never,
+      });
+      const { POST: apply } =
+        await import("@/app/api/recurring-transactions/apply/route");
+      as(ANA);
+      await apply(request({ month: 10, year: 2026 }));
+
+      const token = await connect(ANA);
+      const first = await (await send(token, mail())).json();
+      expect(first).toMatchObject({
+        movements: 6,
+        usdEvents: 2,
+        unreadable: 0,
+      });
+      await Promise.all([send(token, mail()), send(token, mail())]);
+
+      const rows = await db.transactions.findMany({
+        orderBy: { amount: "asc" },
+      });
+      expect(rows).toMatchObject([
+        { category: "ingreso_freelance", amount: "1896500", verified: true },
+        { category: "telecomunicaciones", amount: "97000", verified: true },
+      ]);
+      const status = Object.fromEntries(
+        (await db.importedMovement.findMany()).map((m) => [
+          m.externalId.slice(6),
+          m.status,
+        ]),
+      );
+      expect(status).toEqual({
+        d1: "imported",
+        d2: "duplicate",
+        s1: "pending",
+        d3: "transfer",
+        n1: "transfer",
+        d4: "imported",
+      });
+    });
+
+    it("funciona igual si los correos llegan de a uno y en desorden", async () => {
+      const token = await connect(ANA);
+      for (const m of mail().reverse()) await send(token, [m]);
+      expect(await db.transactions.findMany()).toMatchObject([
+        { category: "ingreso_freelance", amount: "1896500" },
+      ]);
+      expect(
+        await db.importedMovement.count({ where: { status: "transfer" } }),
+      ).toBe(2);
+      expect(
+        await db.importedMovement.count({ where: { status: "duplicate" } }),
+      ).toBe(1);
+    });
+
+    it("aprende la categoría y permite corregir", async () => {
+      const { PATCH } = await import("@/app/api/movements/[movementId]/route");
+      const token = await connect(ANA);
+      await send(token, [nequiPay("a", "Tienda Ejemplo", "50.000")]);
+      const [m] = await db.importedMovement.findMany();
+      const ctx = { params: { movementId: m.id } };
+      const classify = { action: "classify", category: "mercado_alimentacion" };
+
+      as(LUIS);
+      expect((await PATCH(request(classify), ctx)).status).toBe(404);
+      as(ANA);
+      expect(
+        (await PATCH(request({ ...classify, category: "no_existe" }), ctx))
+          .status,
+      ).toBe(400);
+      expect((await PATCH(request(classify), ctx)).status).toBe(200);
+
+      const other = nequiPay("b", "Tienda Ejemplo", "20.000");
+      await send(token, [other]);
+      expect(await db.transactions.count()).toBe(2);
+
+      as(ANA);
+      await PATCH(request({ action: "ignore" }), ctx);
+      expect(await db.transactions.findMany()).toMatchObject([
+        { amount: "20000" },
+      ]);
+    });
+
+    it("verifica una transacción escrita a mano y no la borra al corregir", async () => {
+      const { PATCH } = await import("@/app/api/movements/[movementId]/route");
+      await db.transactions.create({
+        data: {
+          userId: ANA,
+          category: "mercado_alimentacion",
+          description: "mercado",
+          amount: "50000",
+          date: new Date("2026-10-15T05:00:00Z"),
+        },
+      });
+      const token = await connect(ANA);
+      await send(token, [nequiPay("a", "Tienda Ejemplo", "50.000")]);
+      expect(await db.transactions.findMany()).toMatchObject([
+        { description: "mercado", verified: true },
+      ]);
+      const [m] = await db.importedMovement.findMany();
+      as(ANA);
+      await PATCH(request({ action: "ignore" }), {
+        params: { movementId: m.id },
+      });
+      expect(await db.transactions.findMany()).toMatchObject([
+        { description: "mercado", verified: false, externalId: null },
+      ]);
+    });
+  });
+
+  describe("sueldo y tarea diaria", () => {
+    const trm = [
+      {
+        valor: "4000",
+        vigenciadesde: "2026-01-01T00:00:00.000",
+        vigenciahasta: "2099-01-01T00:00:00.000",
+      },
+    ];
+    const profile = {
+      usdPerPayment: 500,
+      payWeekday: 5,
+      spreadPct: 9,
+      autoSpread: true,
+      fixedFee: 3500,
+      pilaEnabled: false,
+      pilaRate: 28.5,
+      fixedPct: 70,
+      funPct: 20,
+      investPct: 10,
+      autoApplyRecurring: true,
+    };
+
+    it("calcula con la TRM y la diferencia real, y aguanta si la fuente cae", async () => {
+      const { GET, PUT } = await import("@/app/api/salary/route");
+      const online = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async () => Response.json(trm));
+      as(ANA);
+      expect((await PUT(request({ ...profile, funPct: 50 }))).status).toBe(400);
+      expect((await PUT(request(profile))).status).toBe(200);
+      const day = (n: number) => new Date(Date.now() - n * 86_400_000);
+      await db.usdEvent.createMany({
+        data: [
+          {
+            userId: ANA,
+            externalId: "1",
+            kind: "payment",
+            amount: 500,
+            occurredAt: day(3),
+          },
+          {
+            userId: ANA,
+            externalId: "2",
+            kind: "withdrawal",
+            amount: 1_896_500,
+            occurredAt: day(2),
+          },
+        ],
+      });
+      const url = new Request("http://test.local/api?month=2027-01");
+      const online1 = await (await GET(url)).json();
+      expect(online1).toMatchObject({
+        month: "2027-01",
+        rate: { value: 4000, stale: false },
+        plan: { payments: 5, received: 9_482_500 },
+      });
+      expect(online1.spread.pct).toBeCloseTo(5);
+
+      online.mockImplementation(
+        async () => new Response("caída", { status: 503 }),
+      );
+      expect((await (await GET(url)).json()).rate.value).toBe(4000);
+      online.mockRestore();
+    });
+
+    it("exige CRON_SECRET y repetirla no duplica", async () => {
+      const { GET } = await import("@/app/api/cron/daily/route");
+      const fetcher = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async () => Response.json(trm));
+      await db.incomeProfile.create({ data: { userId: ANA } });
+      for (const userId of [ANA, LUIS])
+        await db.recurringTransaction.create({
+          data: { userId, ...recurringItem({ dayOfMonth: 1 }) } as never,
+        });
+      vi.stubEnv("CRON_SECRET", "");
+      expect(
+        (await GET(request({}, { authorization: "Bearer " }))).status,
+      ).toBe(401);
+      vi.stubEnv("CRON_SECRET", "secreto-de-prueba");
+      expect(
+        (await GET(request({}, { authorization: "Bearer otro" }))).status,
+      ).toBe(401);
+      const ok = { authorization: "Bearer secreto-de-prueba" };
+      expect((await GET(request({}, ok))).status).toBe(200);
+      expect((await GET(request({}, ok))).status).toBe(200);
+      expect(await db.transactions.findMany()).toMatchObject([{ userId: ANA }]);
+      vi.unstubAllEnvs();
+      fetcher.mockRestore();
+    });
+  });
+});
