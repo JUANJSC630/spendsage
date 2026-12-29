@@ -227,3 +227,71 @@ describe("transacciones a mano y reglas", () => {
     ).toEqual([{ type: "import", movementId: "a", category: "mercado" }]);
   });
 });
+
+describe("archivos y correos se complementan", () => {
+  const day = 24 * 60;
+  const row = (id: string, o: Partial<MovementRow> = {}) =>
+    move(id, { fileId: "f1", fileKind: "bank", ...o });
+
+  it("la fila del extracto que ya llegó por correo no se suma", () => {
+    expect(
+      plan([
+        move("mail", { status: "imported" }),
+        row("file", { occurredAt: at(day) }),
+      ]),
+    ).toEqual([{ type: "copy", movementId: "file", withId: "mail" }]);
+  });
+  it("si el archivo llegó primero, el correo no se suma", () => {
+    expect(plan([row("file", { status: "imported" }), move("mail")])).toEqual([
+      { type: "copy", movementId: "mail", withId: "file" },
+    ]);
+  });
+  it("dos compras iguales y un solo correo: queda una compra nueva", () => {
+    const decisions = plan([
+      move("mail", { status: "imported" }),
+      row("a"),
+      row("b"),
+    ]);
+    expect(decisions.filter((d) => d.type === "copy")).toHaveLength(1);
+  });
+  it("no une bancos distintos, sentidos distintos ni fechas lejanas", () => {
+    for (const other of [
+      { source: "nequi" },
+      { direction: "in" as const },
+      { occurredAt: at(5 * day) },
+    ])
+      expect(
+        plan([move("mail", { status: "imported", ...other }), row("file")]),
+      ).toEqual([]);
+  });
+  it("dos filas del mismo archivo nunca son copia", () =>
+    expect(plan([row("a", { status: "imported" }), row("b")])).toEqual([]));
+  it("mi lista se une con cualquier banco", () =>
+    expect(
+      plan([
+        move("mail", { status: "imported" }),
+        row("mine", { fileKind: "list", source: "lista" }),
+      ]),
+    ).toMatchObject([{ type: "copy", movementId: "mine" }]));
+  it("el pago de la tarjeta no se cuenta además de las compras", () => {
+    expect(
+      plan([
+        move("bank", { status: "imported", occurredAt: at(day) }),
+        row("pay", { fileKind: "card", source: "nu", direction: "in" }),
+      ]),
+    ).toEqual([{ type: "cardPayment", movementId: "bank", withId: "pay" }]);
+    // Lo escrito a mano no se toca
+    expect(
+      plan([
+        move("bank", { status: "imported", typed: true }),
+        row("pay", { fileKind: "card", source: "nu", direction: "in" }),
+      ]),
+    ).toEqual([{ type: "transfer", movementId: "pay" }]);
+  });
+  it("usa la categoría del archivo si existe", () => {
+    expect(plan([row("a", { category: "servicios_publicos" })])).toMatchObject([
+      { type: "import", category: "servicios_publicos" },
+    ]);
+    expect(plan([row("a", { category: "otra" })])).toEqual([]);
+  });
+});

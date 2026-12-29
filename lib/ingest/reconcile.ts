@@ -14,6 +14,12 @@ export interface MovementRow {
   occurredAt: Date;
   status: string;
   pairId: string | null;
+  /** Solo si vino de un archivo. Trae el día, pero no la hora. */
+  fileId?: string | null;
+  fileKind?: string | null;
+  category?: string | null;
+  /** Está unido a una transacción escrita a mano. */
+  typed?: boolean;
 }
 
 export interface RecurringRow {
@@ -49,6 +55,10 @@ export type Decision =
       withId: string;
       status: "duplicate" | "transfer";
     }
+  /** Fila de un archivo y aviso del correo que son el mismo movimiento. */
+  | { type: "copy"; movementId: string; withId: string }
+  /** Pago de una tarjeta cuyas compras ya se importaron. */
+  | { type: "cardPayment"; movementId: string; withId: string }
   | { type: "transfer"; movementId: string }
   | {
       type: "recurring";
@@ -108,7 +118,10 @@ export function planReconciliation(input: ReconcileInput): Decision[] {
           m.id !== from.id &&
           !paired.has(m.id) &&
           sameAmount(m.amount, from.amount) &&
-          gap(m.occurredAt, from.occurredAt) <= maxGap &&
+          // Un archivo no trae la hora: basta con que sea el mismo día
+          (m.fileId || from.fileId
+            ? bogotaDay(m.occurredAt) === bogotaDay(from.occurredAt)
+            : gap(m.occurredAt, from.occurredAt) <= maxGap) &&
           accepts(m),
       )
       .sort(
@@ -116,6 +129,98 @@ export function planReconciliation(input: ReconcileInput): Decision[] {
           gap(a.occurredAt, from.occurredAt) -
           gap(b.occurredAt, from.occurredAt),
       )[0];
+
+  // 0. Lo que trae un archivo y ya había llegado por correo u otro archivo
+  const copies = new Set(
+    movements.flatMap((m) =>
+      m.status === "duplicate" && m.pairId ? [m.pairId] : [],
+    ),
+  );
+  const covered = new Set(
+    movements.flatMap((m) =>
+      m.status === "duplicate" && m.pairId ? [`${m.pairId}|${m.source}`] : [],
+    ),
+  );
+  const isList = (m: MovementRow) => m.fileKind === "list";
+  for (const row of movements) {
+    if (!row.fileId || row.status === "duplicate") continue;
+    const options = movements
+      .filter(
+        (m) =>
+          m.id !== row.id &&
+          m.fileId !== row.fileId &&
+          m.direction === row.direction &&
+          m.status !== "duplicate" &&
+          !decisions.some((d) => d.movementId === m.id) &&
+          sameAmount(m.amount, row.amount) &&
+          gap(m.occurredAt, row.occurredAt) <= 3.5 * DAY &&
+          (isList(row) ||
+            isList(m) ||
+            m.source === row.source ||
+            // PSE avisa pagos que salen de cualquier cuenta, no de una tarjeta
+            (m.source === "pse" &&
+              row.fileKind === "bank" &&
+              row.direction === "out")),
+      )
+      .sort(
+        (a, b) =>
+          gap(a.occurredAt, row.occurredAt) - gap(b.occurredAt, row.occurredAt),
+      );
+    if (open(row)) {
+      const twin = options.find(
+        (m) => !copies.has(m.id) || !covered.has(`${m.id}|${row.source}`),
+      );
+      if (!twin) continue;
+      decisions.push({ type: "copy", movementId: row.id, withId: twin.id });
+      copies.add(twin.id);
+      covered.add(`${twin.id}|${row.source}`);
+      done.add(row.id);
+      paired.add(row.id);
+    } else {
+      // El archivo llegó primero: el aviso del correo no se suma
+      for (const twin of options) {
+        if (!open(twin) || covered.has(`${row.id}|${twin.source}`)) continue;
+        decisions.push({ type: "copy", movementId: twin.id, withId: row.id });
+        copies.add(row.id);
+        covered.add(`${row.id}|${twin.source}`);
+        done.add(twin.id);
+        paired.add(twin.id);
+      }
+    }
+  }
+
+  // El pago de la tarjeta no es otro gasto si sus compras ya están
+  for (const payment of movements) {
+    if (payment.fileKind !== "card" || payment.direction !== "in") continue;
+    if (!open(payment)) continue;
+    const bank = movements
+      .filter(
+        (m) =>
+          m.fileKind !== "card" &&
+          m.direction === "out" &&
+          !m.typed &&
+          !isList(m) &&
+          (m.status === "pending" || m.status === "imported") &&
+          !decisions.some((d) => d.movementId === m.id) &&
+          sameAmount(m.amount, payment.amount) &&
+          gap(m.occurredAt, payment.occurredAt) <= 5 * DAY,
+      )
+      .sort(
+        (a, b) =>
+          gap(a.occurredAt, payment.occurredAt) -
+          gap(b.occurredAt, payment.occurredAt),
+      )[0];
+    if (bank) {
+      decisions.push({
+        type: "cardPayment",
+        movementId: bank.id,
+        withId: payment.id,
+      });
+      done.add(bank.id);
+      paired.add(bank.id).add(payment.id);
+    } else decisions.push({ type: "transfer", movementId: payment.id });
+    done.add(payment.id);
+  }
 
   // 1. El mismo pago avisado por PSE y por el banco cuenta una sola vez
   for (const pse of movements) {
@@ -185,7 +290,7 @@ export function planReconciliation(input: ReconcileInput): Decision[] {
       const delay = m.occurredAt.getTime() - w.occurredAt.getTime();
       return (
         sameAmount(w.amount, m.amount) &&
-        delay >= -60 * MINUTE &&
+        delay >= (m.fileId ? -12 * 60 * MINUTE : -60 * MINUTE) &&
         delay <= 5 * DAY
       );
     });
@@ -194,7 +299,8 @@ export function planReconciliation(input: ReconcileInput): Decision[] {
     return true;
   };
   const deposits = movements.filter(
-    (m) => m.direction === "in" && /ACH/i.test(m.kind),
+    (m) =>
+      m.direction === "in" && /ACH|PAYPAL/i.test(`${m.kind} ${m.merchant}`),
   );
   // Los ya registrados consumen su retiro primero
   for (const m of deposits) if (!open(m)) takeWithdrawal(m);
@@ -268,7 +374,9 @@ export function planReconciliation(input: ReconcileInput): Decision[] {
     }
 
     const fromPaypal =
-      incoming && /ACH/i.test(m.kind) ? takeWithdrawal(m) : false;
+      incoming && /ACH|PAYPAL/i.test(`${m.kind} ${m.merchant}`)
+        ? takeWithdrawal(m)
+        : false;
     const typed = takeManual(m, incoming);
     if (typed) {
       decisions.push({
@@ -283,6 +391,14 @@ export function planReconciliation(input: ReconcileInput): Decision[] {
         type: "import",
         movementId: m.id,
         category: input.incomeCategory,
+      });
+      continue;
+    }
+    if (m.category && input.categories.has(m.category)) {
+      decisions.push({
+        type: "import",
+        movementId: m.id,
+        category: m.category,
       });
       continue;
     }

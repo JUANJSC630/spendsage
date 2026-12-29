@@ -169,13 +169,17 @@ model ImportedMovement {
   occurredAt    DateTime
   status        String   @default("pending") // pending | imported | transfer | duplicate | ignored
   transactionId String?
-  pairId        String? // el otro correo del mismo movimiento
+  pairId        String? // el otro aviso del mismo movimiento
+  fileId        String? // archivo del que salió, si no vino del correo
+  fileKind      String? // bank | card | list
+  category      String? // categoría que traía el archivo
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
   @@unique([userId, externalId])
   @@index([userId, status])
   @@index([userId, occurredAt])
+  @@index([fileId])
 }
 
 model MerchantRule {
@@ -296,6 +300,18 @@ model AdvisorNote {
   id        String   @id @default(uuid())
   userId    String
   text      String
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+/// Archivo que subió la persona. El contenido no se guarda, solo sus movimientos
+model FileImport {
+  id        String   @id @default(uuid())
+  userId    String
+  name      String
+  kind      String // bank | card | list
+  bank      String // davivienda | nequi | nu | ... | lista
   createdAt DateTime @default(now())
 
   @@index([userId])

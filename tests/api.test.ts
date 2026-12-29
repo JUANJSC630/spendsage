@@ -91,6 +91,7 @@ describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
     await db.budget.deleteMany();
     await db.recurringTransaction.deleteMany();
     await db.importedMovement.deleteMany();
+    await db.fileImport.deleteMany();
     await db.merchantRule.deleteMany();
     await db.usdEvent.deleteMany();
     await db.ingestToken.deleteMany();
@@ -975,6 +976,152 @@ describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
       expect(await db.transactions.findMany()).toMatchObject([{ userId: ANA }]);
       vi.unstubAllEnvs();
       fetcher.mockRestore();
+    });
+  });
+
+  describe("archivos subidos", () => {
+    const row = (o: Record<string, unknown> = {}) => ({
+      day: "2026-10-15",
+      description: "PROVEEDOR INTERNET SAS",
+      amount: 97000,
+      direction: "out",
+      ...o,
+    });
+    const upload = async (rows: unknown[], o: Record<string, unknown> = {}) => {
+      const { POST } = await import("@/app/api/imports/route");
+      return POST(
+        request({
+          name: "extracto.csv",
+          kind: "bank",
+          bank: "davivienda",
+          rows,
+          ...o,
+        }),
+      );
+    };
+    const undo = async (importId: string) => {
+      const { DELETE } = await import("@/app/api/imports/[importId]/route");
+      return DELETE(request(), { params: { importId } });
+    };
+    const status = () =>
+      db.importedMovement.findMany({
+        orderBy: { createdAt: "asc" },
+        select: { status: true, fileId: true, merchant: true },
+      });
+
+    it("subir dos veces no duplica y dos filas iguales sí cuentan", async () => {
+      as(ANA);
+      const rows = [row(), row({ copy: 1 })];
+      expect(await (await upload(rows)).json()).toMatchObject({
+        saved: 2,
+        repeated: 0,
+      });
+      expect(await (await upload(rows)).json()).toMatchObject({
+        saved: 0,
+        repeated: 2,
+      });
+      expect(await db.importedMovement.count()).toBe(2);
+    });
+
+    it("no repite lo que llegó por correo, y al quitarlo queda como antes", async () => {
+      await send(await connect(ANA), mail());
+      const before = await db.importedMovement.count();
+      as(ANA);
+      const { importId } = await (
+        await upload([row(), row({ description: "TIENDA NUEVA", amount: 5 })])
+      ).json();
+      const own = (await status()).filter((m) => m.fileId === importId);
+      expect(own.map((m) => m.status).sort()).toEqual(["duplicate", "pending"]);
+
+      as(LUIS);
+      expect((await undo(importId)).status).toBe(404);
+      as(ANA);
+      expect((await undo(importId)).status).toBe(204);
+      expect(await db.importedMovement.count()).toBe(before);
+      expect(await db.fileImport.count()).toBe(0);
+    });
+
+    it("si el extracto llegó primero, quitarlo devuelve el correo", async () => {
+      as(ANA);
+      const { importId } = await (
+        await upload([row({ category: "Internet" })])
+      ).json();
+      expect(await db.transactions.findMany()).toMatchObject([
+        { category: "telecomunicaciones", verified: true },
+      ]);
+      await send(await connect(ANA), [mail()[7]]);
+      expect((await status()).map((m) => m.status)).toEqual([
+        "imported",
+        "duplicate",
+      ]);
+      as(ANA);
+      await undo(importId);
+      expect(await db.transactions.count()).toBe(0);
+      expect((await status()).map((m) => m.status)).toEqual(["pending"]);
+    });
+
+    it("el pago de la tarjeta deja de contar y vuelve al quitar la tarjeta", async () => {
+      as(ANA);
+      await upload([
+        row({ description: "PAGO TARJETA X", category: "Internet" }),
+      ]);
+      expect(await db.transactions.count()).toBe(1);
+      const { importId } = await (
+        await upload(
+          [
+            row({
+              day: "2026-10-02",
+              description: "SUPER",
+              category: "Mercado",
+            }),
+            row({ description: "Gracias por tu pago", direction: "in" }),
+          ],
+          { kind: "card", bank: "nu" },
+        )
+      ).json();
+      expect(await db.transactions.findMany()).toMatchObject([
+        { description: "SUPER" },
+      ]);
+      await undo(importId);
+      expect(await db.transactions.findMany()).toMatchObject([
+        { description: "PAGO TARJETA X" },
+      ]);
+    });
+
+    it("mi lista no queda como confirmada por el banco ni borra lo escrito", async () => {
+      as(ANA);
+      await db.transactions.create({
+        data: {
+          userId: ANA,
+          category: "mercado_alimentacion",
+          description: "Lo escribí yo",
+          amount: "97000",
+          date: new Date(date),
+        },
+      });
+      const { importId } = await (
+        await upload([row(), row({ amount: 8, category: "Mercado" })], {
+          kind: "list",
+          bank: "lista",
+        })
+      ).json();
+      const all = await db.transactions.findMany();
+      expect(all).toHaveLength(2);
+      expect(all.every((t) => !t.verified)).toBe(true);
+      await undo(importId);
+      expect(await db.transactions.findMany()).toMatchObject([
+        { description: "Lo escribí yo", externalId: null },
+      ]);
+    });
+
+    it("no deja agregar filas al archivo de otra persona", async () => {
+      as(ANA);
+      const { importId } = await (await upload([row()])).json();
+      as(LUIS);
+      expect((await upload([row()], { importId })).status).toBe(404);
+      expect(await db.importedMovement.count()).toBe(1);
+      as(null);
+      expect((await upload([row()])).status).toBe(401);
     });
   });
 });

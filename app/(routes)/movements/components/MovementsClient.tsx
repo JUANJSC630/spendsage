@@ -22,13 +22,9 @@ import {
 import { bogotaMonth } from "@/lib/period";
 import { useSyncColorTheme } from "@/hooks/useColorThemeStore";
 import { formatCop } from "@/lib/format";
+import { bankName } from "@/lib/imports/banks";
 import { ConnectionCard } from "./ConnectionCard";
 
-const SOURCES: Record<string, string> = {
-  davivienda: "Davivienda",
-  nequi: "Nequi",
-  pse: "PSE",
-};
 const PAGE = 30;
 
 const dateFormat = new Intl.DateTimeFormat("es-CO", {
@@ -37,6 +33,13 @@ const dateFormat = new Intl.DateTimeFormat("es-CO", {
   hour: "2-digit",
   minute: "2-digit",
   hour12: false,
+  timeZone: "America/Bogota",
+});
+
+const dayFormat = new Intl.DateTimeFormat("es-CO", {
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
   timeZone: "America/Bogota",
 });
 
@@ -63,7 +66,7 @@ export function MovementsClient() {
         Movimientos
       </h1>
       <p className="text-sm text-slate-500 mt-1 mb-6">
-        Lo que avisan tus bancos por correo, convertido en transacciones
+        Lo que llega de tu correo y de tus archivos, convertido en transacciones
       </p>
 
       <ConnectionCard
@@ -107,7 +110,7 @@ export function MovementsClient() {
               {tab === "pending"
                 ? data?.connections.some((c) => c.lastUsedAt)
                   ? "Todo está clasificado."
-                  : "Conecta tu correo para ver aquí tus movimientos."
+                  : "Conecta tu correo o sube un archivo para ver aquí tus movimientos."
                 : "Todavía no hay movimientos registrados."}
             </p>
           </div>
@@ -195,8 +198,8 @@ function MovementRow({
           {m.merchant || m.kind}
         </p>
         <p className="truncate text-xs text-slate-500">
-          {dateFormat.format(new Date(m.occurredAt))},{" "}
-          {SOURCES[m.source] ?? m.source}
+          {(m.fromFile ? dayFormat : dateFormat).format(new Date(m.occurredAt))}
+          , {m.source === "pse" ? "PSE" : bankName(m.source)}
           {m.merchant && `, ${m.kind}`}
         </p>
       </div>

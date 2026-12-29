@@ -11,6 +11,7 @@ import {
   Banknote,
   Landmark,
   Stethoscope,
+  FileUp,
 } from "lucide-react";
 
 export const dataGeneralSidebar = [
@@ -38,6 +39,11 @@ export const dataGeneralSidebar = [
     icon: Landmark,
     label: "Movimientos",
     href: "/movements",
+  },
+  {
+    icon: FileUp,
+    label: "Archivos",
+    href: "/import",
   },
   {
     icon: RefreshCw,
