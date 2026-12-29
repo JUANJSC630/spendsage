@@ -10,6 +10,7 @@ import {
   PiggyBank,
   Banknote,
   Landmark,
+  Stethoscope,
 } from "lucide-react";
 
 export const dataGeneralSidebar = [
@@ -22,6 +23,11 @@ export const dataGeneralSidebar = [
     icon: BadgeDollarSign,
     label: "Finanzas",
     href: "/finances",
+  },
+  {
+    icon: Stethoscope,
+    label: "Asesor",
+    href: "/advisor",
   },
   {
     icon: Banknote,

@@ -1,19 +1,34 @@
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
+import { settlePaymentItems } from "@/lib/organize";
 import { recurringExternalId } from "@/lib/recurring";
-import { bogotaMonth, monthRange, parseMonthKey } from "@/lib/period";
+import {
+  bogotaDay,
+  bogotaMonth,
+  monthRange,
+  parseMonthKey,
+} from "@/lib/period";
 import {
   normalizeText,
   parseEmail,
   type EmailMessage,
+  type ParsedDebt,
+  type ParsedDebtPayments,
   type ParsedMovement,
   type ParsedUsdEvent,
 } from "./parse";
+import {
+  sameDebt,
+  sameDebtPayment,
+  sameMovement,
+  sameUsdEvent,
+  withoutCopies,
+} from "./copies";
 import { planReconciliation } from "./reconcile";
 
 type Client = Prisma.TransactionClient;
 
-const WINDOW_DAYS = 60;
+const WINDOW_DAYS = 130;
 export const INCOME_CATEGORY = "ingreso_freelance";
 
 export const movementExternalId = (id: string) => `mov:${id}`;
@@ -27,39 +42,207 @@ export const lockUser = (tx: Client, userId: string) =>
   tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}))`;
 
 /** Lee los correos, guarda lo nuevo y concilia. Repetir el envío no duplica nada. */
-export async function ingestEmails(userId: string, messages: EmailMessage[]) {
+export async function ingestEmails(
+  userId: string,
+  connectionId: string,
+  messages: EmailMessage[],
+) {
   const movements: ParsedMovement[] = [];
   const events: ParsedUsdEvent[] = [];
+  const debts: ParsedDebt[] = [];
+  const payments: ParsedDebtPayments["payments"] = [];
   let unreadable = 0;
   for (const message of messages) {
     const parsed = parseEmail(message);
     if (parsed.type === "movement") movements.push(parsed);
     else if (parsed.type === "usd") events.push(parsed);
+    else if (parsed.type === "debt") debts.push(parsed);
+    else if (parsed.type === "debtPayments") payments.push(...parsed.payments);
     else if (parsed.type === "unreadable") unreadable++;
   }
 
   return db.$transaction(
     async (tx) => {
       await lockUser(tx, userId);
+      // Mismo aviso en dos correos: se guarda solo el primero
+      const around = (dates: Date[]) => {
+        const times = dates.map((d) => d.getTime());
+        return {
+          gte: new Date(Math.min(...times) - 3_600_000),
+          lte: new Date(Math.max(...times) + 3_600_000),
+        };
+      };
+      const owned = { userId, connectionId: { not: connectionId } };
+      const newMovements =
+        movements.length === 0
+          ? []
+          : withoutCopies(
+              movements,
+              await tx.importedMovement.findMany({
+                where: {
+                  ...owned,
+                  occurredAt: around(movements.map((m) => m.occurredAt)),
+                },
+              }),
+              connectionId,
+              sameMovement,
+            );
+      const newEvents =
+        events.length === 0
+          ? []
+          : withoutCopies(
+              events,
+              await tx.usdEvent.findMany({
+                where: {
+                  ...owned,
+                  occurredAt: around(events.map((e) => e.occurredAt)),
+                },
+              }),
+              connectionId,
+              sameUsdEvent,
+            );
+      const freshDebts =
+        debts.length === 0
+          ? []
+          : withoutCopies(
+              debts,
+              await tx.debt.findMany({ where: owned }),
+              connectionId,
+              sameDebt,
+            );
+      const freshPayments =
+        payments.length === 0
+          ? []
+          : withoutCopies(
+              payments,
+              await tx.debtPayment.findMany({ where: owned }),
+              connectionId,
+              sameDebtPayment,
+            );
+
       const usd = await tx.usdEvent.createMany({
-        data: events.map(({ type: _type, ...e }) => ({ ...e, userId })),
+        data: newEvents.map(({ type: _type, ...e }) => ({
+          ...e,
+          userId,
+          connectionId,
+        })),
         skipDuplicates: true,
       });
       const created = await tx.importedMovement.createMany({
-        data: movements.map(({ type: _type, ...m }) => ({ ...m, userId })),
+        data: newMovements.map(({ type: _type, ...m }) => ({
+          ...m,
+          userId,
+          connectionId,
+        })),
         skipDuplicates: true,
       });
+      const newDebts = await tx.debt.createMany({
+        data: freshDebts.map(({ type: _type, ...d }) => ({
+          ...d,
+          userId,
+          connectionId,
+        })),
+        skipDuplicates: true,
+      });
+      const newPayments = await tx.debtPayment.createMany({
+        data: freshPayments.map((p) => ({ ...p, userId, connectionId })),
+        skipDuplicates: true,
+      });
+      if (newDebts.count || newPayments.count) await settleDebts(tx, userId);
       const reconciled = await reconcile(tx, userId);
+      await mergeTyped(tx, userId);
+      const paymentsDone = await settlePaymentItems(tx, userId);
       return {
         received: messages.length,
         movements: created.count,
         usdEvents: usd.count,
+        debts: newDebts.count,
         unreadable,
         reconciled,
+        paymentsDone,
       };
     },
     { timeout: 30_000 },
   );
+}
+
+/** Suma los abonos a capital de cada crédito y cierra los que ya se pagaron. */
+async function settleDebts(tx: Client, userId: string) {
+  const [open, payments] = await Promise.all([
+    tx.debt.findMany({
+      where: { userId, closedAt: null, lender: "Sistecrédito" },
+    }),
+    tx.debtPayment.findMany({ where: { userId } }),
+  ]);
+  for (const debt of open) {
+    const own = payments.filter(
+      (p) => p.reference === debt.reference && p.paidAt >= debt.purchasedAt,
+    );
+    const paid = own.reduce((sum, p) => sum + Number(p.capital), 0);
+    if (paid === Number(debt.paidCapital)) continue;
+    await tx.debt.update({
+      where: { id: debt.id },
+      data: {
+        paidCapital: paid,
+        closedAt:
+          paid >= Number(debt.principal) - 1
+            ? new Date(Math.max(...own.map((p) => p.paidAt.getTime())))
+            : null,
+      },
+    });
+  }
+}
+
+/**
+ * La persona escribió a mano algo que ya se había importado. Queda una sola
+ * transacción: su descripción y categoría, con la confirmación del banco.
+ */
+async function mergeTyped(tx: Client, userId: string) {
+  const since = new Date(Date.now() - WINDOW_DAYS * 86_400_000);
+  const typed = await tx.transactions.findMany({
+    where: { userId, externalId: null, date: { gte: since } },
+  });
+  if (!typed.length) return;
+  const [imported, categories] = await Promise.all([
+    tx.transactions.findMany({
+      where: {
+        userId,
+        externalId: { startsWith: "mov:" },
+        date: { gte: since },
+      },
+    }),
+    tx.category.findMany({
+      where: { OR: [{ userId }, { isDefault: true }], type: "income" },
+      select: { slug: true },
+    }),
+  ]);
+  const income = new Set(categories.map((c) => c.slug));
+  const matches = (
+    a: { amount: string; date: Date; category: string },
+    b: { amount: string; date: Date; category: string },
+  ) =>
+    Number(a.amount) === Number(b.amount) &&
+    bogotaDay(a.date) === bogotaDay(b.date) &&
+    income.has(a.category) === income.has(b.category);
+
+  for (const own of typed) {
+    const options = imported.filter(
+      (t) => matches(own, t) && own.createdAt > t.createdAt,
+    );
+    // Con más de una opción podrían ser compras distintas
+    if (options.length !== 1) continue;
+    if (typed.filter((t) => matches(t, options[0])).length !== 1) continue;
+    const movementId = (options[0].externalId ?? "").slice("mov:".length);
+    await tx.transactions.delete({ where: { id: options[0].id } });
+    await tx.transactions.update({
+      where: { id: own.id },
+      data: { verified: true, externalId: adoptedExternalId(movementId) },
+    });
+    await tx.importedMovement.updateMany({
+      where: { id: movementId, userId },
+      data: { transactionId: own.id },
+    });
+  }
 }
 
 /** Aplica las decisiones de `planReconciliation`. Requiere `lockUser` en la misma transacción. */
@@ -77,32 +260,41 @@ export async function reconcile(tx: Client, userId: string) {
     ),
   );
 
-  const [movements, withdrawals, recurring, rules, manual, confirmed, income] =
-    await Promise.all([
-      tx.importedMovement.findMany({
-        where: { userId, occurredAt: { gte: since } },
-      }),
-      tx.usdEvent.findMany({
-        where: { userId, kind: "withdrawal", occurredAt: { gte: since } },
-        orderBy: { occurredAt: "asc" },
-      }),
-      tx.recurringTransaction.findMany({ where: { userId } }),
-      tx.merchantRule.findMany({ where: { userId } }),
-      tx.transactions.findMany({
-        where: { userId, externalId: null, date: { gte: since } },
-        orderBy: { date: "asc" },
-      }),
-      tx.transactions.findMany({
-        where: { userId, verified: true, externalId: { startsWith: "rec:" } },
-        select: { externalId: true },
-      }),
-      tx.category.findMany({
-        where: { OR: [{ userId }, { isDefault: true }], type: "income" },
-        select: { slug: true },
-      }),
-    ]);
+  const [
+    movements,
+    withdrawals,
+    recurring,
+    rules,
+    manual,
+    confirmed,
+    categories,
+  ] = await Promise.all([
+    tx.importedMovement.findMany({
+      where: { userId, occurredAt: { gte: since } },
+    }),
+    tx.usdEvent.findMany({
+      where: { userId, kind: "withdrawal", occurredAt: { gte: since } },
+      orderBy: { occurredAt: "asc" },
+    }),
+    tx.recurringTransaction.findMany({ where: { userId } }),
+    tx.merchantRule.findMany({ where: { userId } }),
+    tx.transactions.findMany({
+      where: { userId, externalId: null, date: { gte: since } },
+      orderBy: { date: "asc" },
+    }),
+    tx.transactions.findMany({
+      where: { userId, verified: true, externalId: { startsWith: "rec:" } },
+      select: { externalId: true },
+    }),
+    tx.category.findMany({
+      where: { OR: [{ userId }, { isDefault: true }], isActive: true },
+      select: { slug: true, type: true },
+    }),
+  ]);
 
-  const incomeSlugs = new Set(income.map((c) => c.slug));
+  const incomeSlugs = new Set(
+    categories.filter((c) => c.type === "income").map((c) => c.slug),
+  );
   const decisions = planReconciliation({
     movements: movements.map((m) => ({ ...m, amount: Number(m.amount) })),
     withdrawals: withdrawals.map((w) => ({
@@ -121,6 +313,7 @@ export async function reconcile(tx: Client, userId: string) {
       confirmed.map((t) => (t.externalId ?? "").slice("rec:".length)),
     ),
     incomeCategory: INCOME_CATEGORY,
+    categories: new Set(categories.map((c) => c.slug)),
   });
 
   const movementById = new Map(movements.map((m) => [m.id, m]));
@@ -321,6 +514,12 @@ export async function reviewMovement(
         if (linked) await unlink(tx, linked, movement.id);
         const month = bogotaMonth(movement.occurredAt);
         const id = await confirmRecurring(tx, userId, item, month, movement);
+        // Aprende el nombre del comercio para el próximo mes
+        if (!item.matchText && !isGeneric(movement.merchant))
+          await tx.recurringTransaction.update({
+            where: { id: item.id },
+            data: { matchText: normalizeText(movement.merchant).slice(0, 80) },
+          });
         await tx.importedMovement.update({
           where: { id: movement.id },
           data: { status: "imported", transactionId: id },

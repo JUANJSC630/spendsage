@@ -31,6 +31,7 @@ const plan = (movements: MovementRow[], extra: Partial<ReconcileInput> = {}) =>
     manual: [],
     settled: new Set(),
     incomeCategory: "ingreso",
+    categories: new Set(["servicios_publicos", "efectivo_retirado"]),
     ...extra,
   });
 
@@ -43,6 +44,7 @@ const recurring = {
   startMonth: null,
   endMonth: null,
   matchText: "tienda",
+  dayOfMonth: 15,
 };
 
 describe("pagos repetidos", () => {
@@ -155,6 +157,30 @@ describe("recurrentes", () => {
       plan([move("a", { amount: 500_000 })], { recurring: [recurring] }),
     ).toEqual([]);
   });
+  it("une una transferencia sin nombre solo si no hay dudas", () => {
+    const rent = { ...recurring, id: "rent", amount: 100_000, matchText: null };
+    const nameless = { merchant: "App Davivienda" };
+    expect(plan([move("a", nameless)], { recurring: [rent] })).toMatchObject([
+      { type: "recurring", recurringId: "rent" },
+    ]);
+    const doubtful: [MovementRow[], (typeof rent)[]][] = [
+      [[move("a", { ...nameless, amount: 99_000 })], [rent]],
+      [[move("a", nameless)], [{ ...rent, dayOfMonth: 28 }]],
+      [[move("a", nameless)], [rent, { ...rent, id: "other" }]],
+      [
+        [move("a", nameless), move("b", { ...nameless, occurredAt: at(90) })],
+        [rent],
+      ],
+      [[move("a", { merchant: "", kind: "Retiro" })], [rent]],
+      [[move("a")], [rent]],
+    ];
+    for (const [movements, items] of doubtful)
+      expect(
+        plan(movements, { recurring: items }).filter(
+          (d) => d.type === "recurring",
+        ),
+      ).toEqual([]);
+  });
   it("compara palabras completas y sin tildes", () => {
     expect(matchesText("Compañía NU de crédito", "nu")).toBe(true);
     expect(matchesText("NUTRESA", "nu")).toBe(false);
@@ -177,6 +203,19 @@ describe("transacciones a mano y reglas", () => {
         manual: [{ id: "t", amount: 100_000, date: at(0), income: true }],
       }),
     ).toEqual([]);
+  });
+  it("reconoce empresas conocidas sin pasar por encima de la persona", () => {
+    const energy = move("a", { merchant: "PSE CELSIA COLOMBIA S.A." });
+    expect(plan([energy])).toMatchObject([{ category: "servicios_publicos" }]);
+    expect(
+      plan([energy], {
+        rules: new Map([["PSE CELSIA COLOMBIA S A", "hogar"]]),
+      }),
+    ).toMatchObject([{ category: "hogar" }]);
+    expect(plan([move("a", { merchant: "NETFLIX" })])).toEqual([]);
+    expect(plan([move("a", { merchant: "", kind: "Retiro" })])).toMatchObject([
+      { category: "efectivo_retirado" },
+    ]);
   });
   it("aplica reglas solo a comercios identificables", () => {
     const rules = new Map([

@@ -136,6 +136,10 @@ export const incomeProfileSchema = z
   });
 
 export const ingestSchema = z.object({
+  /** Último envío de la sincronización: ya están todos los correos. */
+  last: z.boolean().default(false),
+  /** Correo donde corre el script, para mostrarlo en la lista. */
+  account: z.string().trim().toLowerCase().email().max(200).nullish(),
   messages: z
     .array(
       z.object({
@@ -147,6 +151,23 @@ export const ingestSchema = z.object({
       }),
     )
     .max(50),
+});
+
+export const advisorNoteSchema = z.object({ text: text(300) });
+
+export const advisorChatSchema = z.object({
+  messages: z
+    .array(
+      z.object({
+        role: z.enum(["user", "assistant"]),
+        content: z.string().trim().min(1).max(12_000),
+      }),
+    )
+    .min(1)
+    .max(20)
+    .refine((m) => m[m.length - 1].role === "user" && m[0].role === "user", {
+      message: "La conversación debe empezar y terminar con una pregunta",
+    }),
 });
 
 export const reviewSchema = z.discriminatedUnion("action", [

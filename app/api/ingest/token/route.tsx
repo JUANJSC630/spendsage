@@ -4,37 +4,31 @@ import { db } from "@/lib/db";
 import { errorResponse, unauthorized } from "@/lib/http";
 import { createToken, hashToken } from "@/lib/tokens";
 
-/** Crea la clave de conexión. La anterior deja de servir. */
+const MAX_CONNECTIONS = 10;
+
+/** Agrega un correo. Los que ya están conectados siguen funcionando. */
 export async function POST() {
   try {
     const { userId } = auth();
     if (!userId) return unauthorized();
 
+    // Un script que nunca se instaló no ocupa lugar
+    await db.ingestToken.deleteMany({
+      where: {
+        userId,
+        lastUsedAt: null,
+        createdAt: { lt: new Date(Date.now() - 24 * 3_600_000) },
+      },
+    });
+    if ((await db.ingestToken.count({ where: { userId } })) >= MAX_CONNECTIONS)
+      return NextResponse.json({ error: "limit" }, { status: 409 });
+
     const token = createToken();
-    const data = {
-      tokenHash: hashToken(token),
-      createdAt: new Date(),
-      lastUsedAt: null,
-      unreadable: 0,
-    };
-    await db.ingestToken.upsert({
-      where: { userId },
-      update: data,
-      create: { ...data, userId },
+    await db.ingestToken.create({
+      data: { userId, tokenHash: hashToken(token) },
     });
     return NextResponse.json({ token });
   } catch (e) {
     return errorResponse("INGEST_TOKEN_POST", e);
-  }
-}
-
-export async function DELETE() {
-  try {
-    const { userId } = auth();
-    if (!userId) return unauthorized();
-    await db.ingestToken.deleteMany({ where: { userId } });
-    return new NextResponse(null, { status: 204 });
-  } catch (e) {
-    return errorResponse("INGEST_TOKEN_DELETE", e);
   }
 }

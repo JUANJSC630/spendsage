@@ -17,13 +17,17 @@ export interface Movement {
   category: string | null;
 }
 
+export interface MailConnection {
+  id: string;
+  account: string | null;
+  createdAt: string;
+  lastUsedAt: string | null;
+  unreadable: number;
+}
+
 interface MovementsResponse {
   movements: Movement[];
-  connection: {
-    createdAt: string;
-    lastUsedAt: string | null;
-    unreadable: number;
-  } | null;
+  connections: MailConnection[];
 }
 
 export type ReviewInput =
@@ -72,7 +76,9 @@ export function useCreateToken() {
   return useMutation({
     mutationFn: async (): Promise<string> => {
       const res = await fetch("/api/ingest/token", { method: "POST" });
-      if (!res.ok) throw new Error("Failed to create token");
+      if (res.status === 409)
+        throw new Error("Ya tienes 10 correos. Quita uno para agregar otro.");
+      if (!res.ok) throw new Error("No se pudo crear la conexión");
       return ((await res.json()) as { token: string }).token;
     },
     onSuccess: () =>
@@ -83,8 +89,8 @@ export function useCreateToken() {
 export function useDeleteToken() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async () => {
-      const res = await fetch("/api/ingest/token", { method: "DELETE" });
+    mutationFn: async (id: string) => {
+      const res = await fetch(`/api/ingest/token/${id}`, { method: "DELETE" });
       if (!res.ok) throw new Error("Failed to delete token");
     },
     onSuccess: () =>

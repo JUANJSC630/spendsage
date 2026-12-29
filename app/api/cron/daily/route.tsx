@@ -1,10 +1,9 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { errorResponse, unauthorized } from "@/lib/http";
-import { today } from "@/lib/period";
-import { applyRecurring } from "@/lib/recurring";
 import { isCronRequest } from "@/lib/tokens";
 import { refreshRates } from "@/lib/trm";
+import { applyDueRecurring } from "@/lib/user-tasks";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -18,14 +17,11 @@ export async function GET(req: Request) {
       where: { autoApplyRecurring: true },
       select: { userId: true },
     });
-    const { year, month, day } = today();
     let applied = 0;
     let failed = 0;
     for (const { userId } of profiles) {
       try {
-        applied += await db.$transaction((tx) =>
-          applyRecurring(tx, { userId, year, month, untilDay: day }),
-        );
+        applied += await applyDueRecurring(userId);
       } catch (e) {
         failed++;
         console.error("[CRON_RECURRING]", e);

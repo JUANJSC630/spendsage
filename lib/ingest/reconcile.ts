@@ -1,4 +1,5 @@
-import { bogotaMonth } from "@/lib/period";
+import { bogotaDay, bogotaMonth } from "@/lib/period";
+import { knownCategory } from "./known-merchants";
 import { isGenericMerchant, normalizeText } from "./parse";
 
 export interface MovementRow {
@@ -23,6 +24,7 @@ export interface RecurringRow {
   startMonth: string | null;
   endMonth: string | null;
   matchText: string | null;
+  dayOfMonth: number;
 }
 
 export interface ReconcileInput {
@@ -36,6 +38,8 @@ export interface ReconcileInput {
   /** Claves "id:YYYY-MM" que el banco ya confirmó. */
   settled: Set<string>;
   incomeCategory: string;
+  /** Categorías que la persona tiene. */
+  categories: Set<string>;
 }
 
 export type Decision =
@@ -221,9 +225,36 @@ export function planReconciliation(input: ReconcileInput): Decision[] {
           m.amount >= r.amount / 2 &&
           m.amount <= r.amount * 2,
       );
-      const match = candidates.sort(
-        (a, b) => Math.abs(a.amount - m.amount) - Math.abs(b.amount - m.amount),
-      )[0];
+      // Transferencia sin nombre: solo si el valor es igual, la fecha es cercana
+      // y no hay otro recurrente ni otro pago que también pueda ser
+      const day = Number(bogotaDay(m.occurredAt).slice(8));
+      const nameless = isGenericMerchant(m.merchant)
+        ? input.recurring.filter(
+            (r) =>
+              isRecurringInMonth(r, month) &&
+              !r.matchText &&
+              !settled.has(`${r.id}:${month}`) &&
+              sameAmount(r.amount, m.amount) &&
+              Math.abs(r.dayOfMonth - day) <= 5,
+          )
+        : [];
+      const twins = movements.filter(
+        (o) =>
+          o.id !== m.id &&
+          o.direction === "out" &&
+          !done.has(o.id) &&
+          isGenericMerchant(o.merchant) &&
+          sameAmount(o.amount, m.amount) &&
+          gap(o.occurredAt, m.occurredAt) <= 10 * DAY,
+      );
+      const match =
+        candidates.sort(
+          (a, b) =>
+            Math.abs(a.amount - m.amount) - Math.abs(b.amount - m.amount),
+        )[0] ??
+        (nameless.length === 1 && !twins.length && !/^Retiro/i.test(m.kind)
+          ? nameless[0]
+          : undefined);
       if (match) {
         settled.add(`${match.id}:${month}`);
         decisions.push({
@@ -255,8 +286,13 @@ export function planReconciliation(input: ReconcileInput): Decision[] {
       });
       continue;
     }
-    if (!incoming && !isGenericMerchant(m.merchant)) {
-      const category = input.rules.get(normalizeText(m.merchant));
+    if (!incoming) {
+      const known = knownCategory(m.merchant, m.kind);
+      const category =
+        (isGenericMerchant(m.merchant)
+          ? undefined
+          : input.rules.get(normalizeText(m.merchant))) ??
+        (known && input.categories.has(known) ? known : undefined);
       if (category)
         decisions.push({ type: "import", movementId: m.id, category });
     }

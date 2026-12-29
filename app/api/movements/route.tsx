@@ -12,7 +12,7 @@ export async function GET() {
     if (!userId) return unauthorized();
 
     const since = new Date(Date.now() - 90 * 86_400_000);
-    const [rows, token] = await Promise.all([
+    const [rows, connections] = await Promise.all([
       db.importedMovement.findMany({
         where: {
           userId,
@@ -22,7 +22,10 @@ export async function GET() {
         orderBy: { occurredAt: "desc" },
         take: 500,
       }),
-      db.ingestToken.findUnique({ where: { userId } }),
+      db.ingestToken.findMany({
+        where: { userId },
+        orderBy: { createdAt: "asc" },
+      }),
     ]);
     const linked = await db.transactions.findMany({
       where: {
@@ -48,13 +51,13 @@ export async function GET() {
           ? (categoryOf.get(r.transactionId) ?? null)
           : null,
       })),
-      connection: token
-        ? {
-            createdAt: token.createdAt,
-            lastUsedAt: token.lastUsedAt,
-            unreadable: token.unreadable,
-          }
-        : null,
+      connections: connections.map((c) => ({
+        id: c.id,
+        account: c.account,
+        createdAt: c.createdAt,
+        lastUsedAt: c.lastUsedAt,
+        unreadable: c.unreadable,
+      })),
     });
   } catch (e) {
     return errorResponse("MOVEMENTS_GET", e);

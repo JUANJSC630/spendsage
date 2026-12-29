@@ -78,3 +78,30 @@ export const paypalWithdrawal = (id: string, cop: string, receivedAt: string) =>
     `Nos solicitó transferir $ ${cop} COP a su cuenta`,
     receivedAt,
   );
+
+export const addiPurchase = (id: string, receivedAt = "2026-10-16T22:00:00Z") =>
+  email(
+    id,
+    "soporte@addi.com",
+    "Nos encantó ir de compras contigo.",
+    "### ¡Compraste a cuotas! Persona [Ir a la app](http://x.test/a(b) | Total de tu compra: | $ 1.280.000,00 |\n| Compraste en | Óptica Ejemplo |\n| Fecha | 16/10/2026 |\n| ID compra | abc123 |\n----\n| Valor | $ 1.000.000,00 |\n| Cuotas | 6 |\n| Tasa de interés | 70,00 % E.A. 4,52 % M.V. |\n| Intereses totales | $ 160.000,00 |\n| Servicio de fianza | $ 120.000,00 |\n| Total de tu compra | $ 1.280.000,00 |",
+    receivedAt,
+  );
+
+export const sisteCredit = (id: string, reference: string) =>
+  email(
+    id,
+    "noreply@sendgrid.sistecredito.com",
+    "Pagaré de tu crédito en el almacén Tienda Ejemplo",
+    `| *Almacén* | *Tienda Ejemplo* |\n| Valor del crédito | *$ 200.000* |\n| Valor de la cuota | *$ 118.000* |\n| N° de cuotas | *2* |\n| Fecha del crédito | 24/10/2026 |\n| Número del crédito | ${reference} |\n| Fecha límite de pago de la primera cuota | 24/11/2026 |`,
+    "2026-10-24T21:00:00Z",
+  );
+
+export const sistePayment = (id: string, reference: string, capital: string) =>
+  email(
+    id,
+    "noreply@sendgrid.sistecredito.com",
+    "Sistecrédito: recibimos tu pago",
+    `Pago N°1 Código de crédito ${reference} Almacén X Valor de pago $ 210.000 Valor cancelado Capital $ ${capital} Valor cancelado Mora $ 0 Pago N°2 Código de crédito 99 Almacén Y Valor de pago $ 5.000 Valor cancelado Capital $ 5.000`,
+    "2026-10-28T21:00:00Z",
+  );

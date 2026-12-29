@@ -67,7 +67,7 @@ export function MovementsClient() {
       </p>
 
       <ConnectionCard
-        connection={data?.connection ?? null}
+        connections={data?.connections ?? []}
         loading={isLoading}
       />
 
@@ -105,7 +105,7 @@ export function MovementsClient() {
             <Landmark className="w-8 h-8 text-slate-300 mb-3" />
             <p className="text-sm">
               {tab === "pending"
-                ? data?.connection?.lastUsedAt
+                ? data?.connections.some((c) => c.lastUsedAt)
                   ? "Todo está clasificado."
                   : "Conecta tu correo para ver aquí tus movimientos."
                 : "Todavía no hay movimientos registrados."}
