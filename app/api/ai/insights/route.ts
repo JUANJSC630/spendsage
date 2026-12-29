@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { anthropic } from "@/lib/claude";
 import { db } from "@/lib/db";
+import { monthRange, today } from "@/lib/period";
 
 export const dynamic = "force-dynamic";
 
@@ -28,20 +29,14 @@ export async function GET(req: Request) {
     if (!userId) return new NextResponse("Unauthorized", { status: 401 });
 
     const { searchParams } = new URL(req.url);
-    const now = new Date();
+    const now = today();
     const month = Math.min(
       12,
-      Math.max(
-        1,
-        parseInt(searchParams.get("month") ?? "") || now.getMonth() + 1,
-      ),
+      Math.max(1, parseInt(searchParams.get("month") ?? "") || now.month),
     );
     const year = Math.min(
-      now.getFullYear() + 1,
-      Math.max(
-        2000,
-        parseInt(searchParams.get("year") ?? "") || now.getFullYear(),
-      ),
+      now.year + 1,
+      Math.max(2000, parseInt(searchParams.get("year") ?? "") || now.year),
     );
 
     const cacheKey = `v${CACHE_VERSION}-${userId}-${year}-${month}`;
@@ -53,12 +48,11 @@ export async function GET(req: Request) {
     }
 
     // Build summary from DB — minimal data, no raw descriptions sent to Claude
-    const start = new Date(year, month - 1, 1);
-    const end = new Date(year, month, 0, 23, 59, 59);
+    const { start, end } = monthRange(year, month);
 
     const [transactions, categories] = await Promise.all([
       db.transactions.findMany({
-        where: { userId, date: { gte: start, lte: end } },
+        where: { userId, date: { gte: start, lt: end } },
         select: { amount: true, category: true },
       }),
       db.category.findMany({

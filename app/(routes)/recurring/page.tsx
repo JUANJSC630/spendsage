@@ -15,12 +15,17 @@ import {
   useApplyRecurring,
   useApplyOneRecurring,
   usePendingRecurring,
+  isActiveIn,
+  isPendingIn,
 } from "@/hooks/use-recurring-transactions";
 import { useTransactionCategories } from "@/hooks/use-transactions";
 import { useSyncColorTheme } from "@/hooks/useColorThemeStore";
 import { useCurrencyStore } from "@/hooks/useCurrencyStore";
 import useFormatAmount from "@/hooks/useFormatAmount";
 import { getCategoryInfo } from "@/lib/categoryMapping";
+import { monthLabel } from "@/lib/format";
+import { monthKey } from "@/lib/period";
+import { ImportRecurring } from "./components/ImportRecurring";
 import {
   Form,
   FormControl,
@@ -66,15 +71,37 @@ const MONTHS = [
 
 const DAYS = Array.from({ length: 31 }, (_, i) => i + 1);
 
-const formSchema = z.object({
-  description: z.string().nonempty("La descripción es requerida"),
-  amount: z
-    .string()
-    .min(1, "El monto es requerido")
-    .refine((v) => /^\d+$/.test(v), "Solo números"),
-  category: z.string().nonempty("Selecciona una categoría"),
-  dayOfMonth: z.coerce.number().min(1).max(31),
-});
+const optionalMonth = z
+  .string()
+  .regex(/^(\d{4}-(0[1-9]|1[0-2]))?$/, "Usa el formato AAAA-MM");
+
+const formSchema = z
+  .object({
+    description: z.string().nonempty("La descripción es requerida"),
+    amount: z
+      .string()
+      .min(1, "El monto es requerido")
+      .refine((v) => /^\d+$/.test(v), "Solo números"),
+    category: z.string().nonempty("Selecciona una categoría"),
+    dayOfMonth: z.coerce.number().min(1).max(31),
+    startMonth: optionalMonth,
+    endMonth: optionalMonth,
+    matchText: z.string().max(80),
+  })
+  .refine((v) => !v.startMonth || !v.endMonth || v.startMonth <= v.endMonth, {
+    message: "Debe ser después del mes inicial",
+    path: ["endMonth"],
+  });
+
+const EMPTY_FORM: z.infer<typeof formSchema> = {
+  description: "",
+  amount: "",
+  category: "",
+  dayOfMonth: 1,
+  startMonth: "",
+  endMonth: "",
+  matchText: "",
+};
 
 const stagger = {
   hidden: {},
@@ -93,6 +120,7 @@ export default function RecurringPage() {
   const now = new Date();
   const month = now.getMonth() + 1;
   const year = now.getFullYear();
+  const currentKey = monthKey(year, month);
 
   const { colorTheme } = useSyncColorTheme();
   const { getSymbol } = useCurrencyStore();
@@ -112,19 +140,21 @@ export default function RecurringPage() {
 
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
-    defaultValues: { description: "", amount: "", category: "", dayOfMonth: 1 },
+    defaultValues: EMPTY_FORM,
+    mode: "onChange",
   });
 
   const onSubmit = (values: z.infer<typeof formSchema>) => {
-    createRecurring(values, {
+    const input = {
+      ...values,
+      startMonth: values.startMonth || null,
+      endMonth: values.endMonth || null,
+      matchText: values.matchText.trim() || null,
+    };
+    createRecurring(input, {
       onSuccess: () => {
         toast.success("Recurrente agregada");
-        form.reset({
-          description: "",
-          amount: "",
-          category: "",
-          dayOfMonth: 1,
-        });
+        form.reset(EMPTY_FORM);
       },
       onError: () => toast.error("Error al agregar"),
     });
@@ -146,9 +176,9 @@ export default function RecurringPage() {
   const totalMonthly = useMemo(
     () =>
       recurring
-        .filter((r) => r.isActive)
+        .filter((r) => isActiveIn(r, currentKey))
         .reduce((s, r) => s + parseFloat(r.amount), 0),
-    [recurring],
+    [recurring, currentKey],
   );
 
   return (
@@ -164,7 +194,8 @@ export default function RecurringPage() {
           Recurrentes
         </h1>
         <p className="text-sm text-slate-400 mt-1">
-          {recurring.filter((r) => r.isActive).length} activas · {symbol}
+          {recurring.filter((r) => isActiveIn(r, currentKey)).length} activas
+          este mes · {symbol}
           {formatAmount(totalMonthly.toString())} / mes
         </p>
       </motion.div>
@@ -329,6 +360,61 @@ export default function RecurringPage() {
                 )}
               />
 
+              <details>
+                <summary className="cursor-pointer text-xs font-medium text-slate-500">
+                  Vigencia y confirmación con el banco
+                </summary>
+                <div className="mt-3 grid grid-cols-2 gap-3">
+                  {(
+                    [
+                      ["startMonth", "Desde (opcional)"],
+                      ["endMonth", "Hasta (opcional)"],
+                    ] as const
+                  ).map(([name, label]) => (
+                    <FormField
+                      key={name}
+                      control={form.control}
+                      name={name}
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel className="text-xs text-slate-500">
+                            {label}
+                          </FormLabel>
+                          <FormControl>
+                            <Input
+                              {...field}
+                              type="month"
+                              placeholder="AAAA-MM"
+                              className="bg-white border-slate-200"
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  ))}
+                  <FormField
+                    control={form.control}
+                    name="matchText"
+                    render={({ field }) => (
+                      <FormItem className="col-span-2">
+                        <FormLabel className="text-xs text-slate-500">
+                          Nombre que aparece en el correo del banco
+                        </FormLabel>
+                        <FormControl>
+                          <Input
+                            {...field}
+                            className="bg-white border-slate-200"
+                            placeholder="Ej: NETFLIX"
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
+              </details>
+
               <button
                 type="submit"
                 disabled={!form.formState.isValid || isCreating}
@@ -340,6 +426,7 @@ export default function RecurringPage() {
               </button>
             </form>
           </Form>
+          <ImportRecurring />
         </motion.div>
 
         {/* List */}
@@ -380,10 +467,7 @@ export default function RecurringPage() {
                   const { category } = getCategoryInfo(categories, r.category);
                   const catColor = category?.color ?? "#94a3b8";
                   const catName = category?.name ?? r.category;
-                  const isPending =
-                    !r.lastAppliedAt ||
-                    new Date(r.lastAppliedAt).getMonth() + 1 !== month ||
-                    new Date(r.lastAppliedAt).getFullYear() !== year;
+                  const isPending = isPendingIn(r, currentKey);
 
                   return (
                     <motion.div
@@ -416,6 +500,11 @@ export default function RecurringPage() {
                         </div>
                         <p className="text-[11px] text-slate-400 mt-0.5">
                           {catName} · Día {r.dayOfMonth}
+                          {r.startMonth &&
+                            r.startMonth > currentKey &&
+                            ` · Desde ${monthLabel(r.startMonth).toLowerCase()}`}
+                          {r.endMonth &&
+                            ` · Hasta ${monthLabel(r.endMonth).toLowerCase()}`}
                         </p>
                       </div>
 

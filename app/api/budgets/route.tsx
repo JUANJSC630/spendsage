@@ -3,6 +3,8 @@ import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 
 import { db } from "@/lib/db";
+import { errorResponse, parseBody } from "@/lib/http";
+import { budgetSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -25,30 +27,29 @@ export async function GET() {
 
     return NextResponse.json(budgets);
   } catch (e) {
-    console.log("[BUDGET]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("BUDGET", e);
   }
 }
 
 export async function POST(req: Request) {
   try {
     const { userId } = auth();
-    const data = await req.json();
 
     if (!userId) {
       return new NextResponse("Unauthorized", { status: 401 });
     }
 
+    const data = await parseBody(req, budgetSchema);
+
     const budget = await db.budget.create({
       data: {
-        userId,
         ...data,
+        userId,
       },
     });
 
     return NextResponse.json(budget);
   } catch (e) {
-    console.log("[BUDGET]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("BUDGET", e);
   }
 }

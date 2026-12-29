@@ -1,6 +1,8 @@
 import { db } from "@/lib/db";
 import { auth } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
+import { errorResponse, parseBody } from "@/lib/http";
+import { paymentItemSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -25,8 +27,7 @@ export async function GET(
 
     return NextResponse.json(paymentItems);
   } catch (error) {
-    console.log("[GET PAYMENT SCHEDULE ITEMS]", error);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("GET PAYMENT SCHEDULE ITEMS", error);
   }
 }
 
@@ -41,12 +42,12 @@ export async function POST(
       return new NextResponse("Unauthorized", { status: 401 });
     }
 
-    const body = await req.json();
-    const { description, amount, date, check } = body;
+    const data = await parseBody(req, paymentItemSchema);
 
-    const paymentSchedule = await db.paymentSchedule.findUnique({
+    const paymentSchedule = await db.paymentSchedule.findFirst({
       where: {
         id: params.paymentScheduleId,
+        userId,
       },
     });
 
@@ -57,17 +58,13 @@ export async function POST(
     const paymentItem = await db.paymentItem.create({
       data: {
         paymentScheduleId: params.paymentScheduleId,
+        ...data,
         userId,
-        description,
-        amount,
-        date: new Date(date),
-        check: check ?? false,
       },
     });
 
     return NextResponse.json(paymentItem);
   } catch (error) {
-    console.log("[POST PAYMENT SCHEDULE ITEM]", error);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("POST PAYMENT SCHEDULE ITEM", error);
   }
 }

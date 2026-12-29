@@ -1,6 +1,8 @@
 import { db } from "@/lib/db";
 import { auth } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
+import { errorResponse, parseBody } from "@/lib/http";
+import { transactionSchema } from "@/lib/validation";
 
 export async function PATCH(
   req: Request,
@@ -14,7 +16,7 @@ export async function PATCH(
       return new NextResponse("Unauthorized", { status: 401 });
     }
 
-    const data = await req.json();
+    const data = await parseBody(req, transactionSchema.partial());
 
     const transaction = await db.transactions.update({
       where: { id: transactionId, userId },
@@ -23,8 +25,7 @@ export async function PATCH(
 
     return NextResponse.json(transaction);
   } catch (e) {
-    console.log("[PATCH TRANSACTION]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("PATCH TRANSACTION", e);
   }
 }
 
@@ -47,12 +48,12 @@ export async function DELETE(
     const deleteTransaction = await db.transactions.delete({
       where: {
         id: transactionId,
+        userId,
       },
     });
 
     return NextResponse.json(deleteTransaction);
   } catch (e) {
-    console.log("[DELETE TRANSACTION]", e);
-    return new NextResponse("Interal Server Error", { status: 500 });
+    return errorResponse("DELETE TRANSACTION", e);
   }
 }

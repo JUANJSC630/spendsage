@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 
 import { db } from "@/lib/db";
+import { monthRange } from "@/lib/period";
 
 export const dynamic = "force-dynamic";
 
@@ -21,8 +22,7 @@ export async function GET(req: Request) {
       return new NextResponse("Month and year are required", { status: 400 });
     }
 
-    const startDate = new Date(year, month - 1, 1);
-    const endDate = new Date(year, month, 0, 23, 59, 59);
+    const { start, end } = monthRange(year, month);
 
     const budgets = await db.budget.findMany({
       where: {
@@ -39,8 +39,8 @@ export async function GET(req: Request) {
             userId,
             category: budget.category,
             date: {
-              gte: startDate,
-              lte: endDate,
+              gte: start,
+              lt: end,
             },
           },
         });

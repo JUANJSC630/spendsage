@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { db } from "@/lib/db";
+import { errorResponse, parseBody } from "@/lib/http";
+import { goalSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -16,8 +18,7 @@ export async function GET() {
 
     return NextResponse.json(goals);
   } catch (e) {
-    console.log("[GOALS_GET]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("GOALS_GET", e);
   }
 }
 
@@ -26,19 +27,18 @@ export async function POST(req: Request) {
     const { userId } = auth();
     if (!userId) return new NextResponse("Unauthorized", { status: 401 });
 
-    const { deadline, ...rest } = await req.json();
+    const { deadline, ...rest } = await parseBody(req, goalSchema);
 
     const goal = await db.savingsGoal.create({
       data: {
-        userId,
         ...rest,
-        ...(deadline ? { deadline: new Date(deadline) } : {}),
+        deadline: deadline ?? null,
+        userId,
       },
     });
 
     return NextResponse.json(goal);
   } catch (e) {
-    console.log("[GOALS_POST]", e);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return errorResponse("GOALS_POST", e);
   }
 }

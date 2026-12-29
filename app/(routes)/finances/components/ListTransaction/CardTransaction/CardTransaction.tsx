@@ -2,7 +2,7 @@
 
 import { useState, useRef, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Trash2, Pencil, Check, X } from "lucide-react";
+import { BadgeCheck, Trash2, Pencil, Check, X } from "lucide-react";
 import toast from "react-hot-toast";
 import { Transactions } from "@prisma/client";
 import { useCurrencyStore } from "@/hooks/useCurrencyStore";
@@ -128,6 +128,13 @@ export default function CardTransaction({
         <div className="flex-1 min-w-0">
           <p className="text-sm font-medium text-slate-800 truncate">
             {transaction.description}
+            {transaction.verified && (
+              <BadgeCheck
+                className="ml-1 inline h-3.5 w-3.5 text-emerald-600"
+                role="img"
+                aria-label="Confirmada por el banco"
+              />
+            )}
           </p>
           <p className="text-xs text-slate-400">
             {categoryName} ·{" "}
