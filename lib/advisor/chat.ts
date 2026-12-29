@@ -5,7 +5,7 @@ import { bogotaDay, monthRange, parseMonthKey } from "@/lib/period";
 import type { AdvisorData } from "./load";
 import { saveNote } from "./notes";
 
-const MODEL = process.env.ADVISOR_MODEL || "claude-sonnet-5-6";
+const MODEL = process.env.ADVISOR_MODEL || "claude-haiku-5-5";
 const MAX_STEPS = 5;
 const MAX_TOKENS = 8000;
 
@@ -395,6 +395,7 @@ export async function askAdvisor(
   history: { role: "user" | "assistant"; content: string }[],
   create: Create = (params) => anthropic.messages.create(params),
 ) {
+  const system = `${SYSTEM}\n\nDATOS (JSON):\n${JSON.stringify(advisorContext(data))}`;
   const messages: Anthropic.MessageParam[] = [...history];
   for (let step = 0; step < MAX_STEPS; step++) {
     const last = step === MAX_STEPS - 1;
@@ -402,8 +403,11 @@ export async function askAdvisor(
       model: MODEL,
       // El modelo siempre piensa antes de responder y eso cuenta en el límite
       max_tokens: MAX_TOKENS,
-      output_config: { effort: "low" },
-      system: `${SYSTEM}\n\nDATOS (JSON):\n${JSON.stringify(advisorContext(data))}`,
+      output_config: { effort: "medium" },
+      // Se repite en cada paso y pregunta: en caché cuesta mucho menos
+      system: [
+        { type: "text", text: system, cache_control: { type: "ephemeral" } },
+      ],
       tools: TOOLS,
       ...(last ? { tool_choice: { type: "none" as const } } : {}),
       messages,
