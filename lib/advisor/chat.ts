@@ -7,6 +7,7 @@ import { saveNote } from "./notes";
 
 const MODEL = process.env.ADVISOR_MODEL || "claude-sonnet-5-6";
 const MAX_STEPS = 5;
+const MAX_TOKENS = 8000;
 
 const SYSTEM = `Eres el asesor de finanzas personales dentro de SpendSage. Hablas en español, claro y directo, como alguien de confianza que sabe de números. La persona vive en Colombia y puede cobrar en dólares.
 
@@ -399,7 +400,9 @@ export async function askAdvisor(
     const last = step === MAX_STEPS - 1;
     const response = await create({
       model: MODEL,
-      max_tokens: 2000,
+      // El modelo siempre piensa antes de responder y eso cuenta en el límite
+      max_tokens: MAX_TOKENS,
+      output_config: { effort: "low" },
       system: `${SYSTEM}\n\nDATOS (JSON):\n${JSON.stringify(advisorContext(data))}`,
       tools: TOOLS,
       ...(last ? { tool_choice: { type: "none" as const } } : {}),
@@ -410,7 +413,8 @@ export async function askAdvisor(
         .flatMap((b) => (b.type === "text" ? b.text : []))
         .join("\n")
         .trim();
-      if (!text) throw new Error("Respuesta vacía del modelo");
+      if (!text)
+        throw new Error(`Respuesta vacía del modelo: ${response.stop_reason}`);
       return text;
     }
     messages.push({ role: "assistant", content: response.content });
