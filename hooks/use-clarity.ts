@@ -40,6 +40,9 @@ export type ClarityAnswer =
   | { action: "restore"; id: string }
   | { action: "rename"; id: string; name: string };
 
+/** Máximo que acepta el servidor por petición. */
+const BATCH = 200;
+
 export const clarityKeys = { all: ["clarity"] as const };
 
 export function useClarity() {
@@ -56,7 +59,7 @@ export function useClarity() {
 }
 
 /** Una respuesta cambia totales, informes y presupuestos: se recarga todo. */
-export function useAnswerClarity() {
+export function useAnswerClarity(onSaved?: () => void) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async (answer: ClarityAnswer) => {
@@ -67,6 +70,7 @@ export function useAnswerClarity() {
       });
       if (!res.ok) throw new Error("Failed to answer");
     },
+    onSuccess: onSaved,
     onSettled: () => queryClient.invalidateQueries(),
   });
 }
@@ -75,17 +79,26 @@ export function useClassifyMany() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async (items: Suggestion[]): Promise<{ saved: number }> => {
-      const res = await fetch("/api/movements/classify", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          items: items
-            .slice(0, 200)
-            .map(({ movementId, category }) => ({ movementId, category })),
-        }),
-      });
-      if (!res.ok) throw new Error("Failed to classify");
-      return res.json();
+      let saved = 0;
+      for (let i = 0; i < items.length; i += BATCH) {
+        const res = await fetch("/api/movements/classify", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            items: items
+              .slice(i, i + BATCH)
+              .map(({ movementId, category }) => ({ movementId, category })),
+          }),
+        });
+        if (!res.ok)
+          throw new Error(
+            saved
+              ? `Se clasificaron ${saved} de ${items.length}. Acepta el resto otra vez.`
+              : "No se pudo guardar",
+          );
+        saved += ((await res.json()) as { saved: number }).saved;
+      }
+      return { saved };
     },
     onSettled: () => queryClient.invalidateQueries(),
   });

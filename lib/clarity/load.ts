@@ -26,11 +26,16 @@ export interface MonthClarity {
   /** Repetidos que se descartaron y por eso no suman. */
   discarded: number;
   discardedAmount: number;
+  /** Traslados, no movimientos: las dos puntas de uno cuentan una vez. */
   transfers: number;
 }
 
 /** Revisa todos los registros recientes: qué cuenta, qué se repite y qué falta. */
-export async function getClarity(userId: string) {
+export async function getClarity(
+  userId: string,
+  /** `suggest: false` evita consultar la TRM cuando no se usan propuestas. */
+  options: { suggest: boolean } = { suggest: true },
+) {
   const current = parseMonthKey(bogotaMonth(new Date()));
   const first = new Date(
     Date.UTC(current.year, current.month - 1 - MONTHS_BACK),
@@ -56,7 +61,14 @@ export async function getClarity(userId: string) {
     categories.filter((c) => c.isActive).map((c) => c.slug),
   );
   const transactionById = new Map(transactions.map((t) => [t.id, t]));
-  const linked = new Set(movements.flatMap((m) => m.transactionId ?? []));
+  /** Una transacción unida al banco se revisa con el id de su movimiento. */
+  const movementOf = new Map(
+    movements.flatMap((m) =>
+      m.transactionId ? [[m.transactionId, m.id] as const] : [],
+    ),
+  );
+  const rejected = (...lists: (string[] | undefined)[]) =>
+    lists.flatMap((ids) => ids ?? []).map((id) => movementOf.get(id) ?? id);
   const label = (m: (typeof movements)[number]) =>
     transactionById.get(m.transactionId ?? "")?.description ??
     (m.note || m.merchant || m.kind);
@@ -75,10 +87,14 @@ export async function getClarity(userId: string) {
         amount: Number(m.amount),
         date: m.occurredAt,
         direction: m.direction === "in" ? ("in" as const) : ("out" as const),
-        notSame: m.notSame,
+        // El "son distintos" dicho antes de unirla al banco sigue valiendo
+        notSame: rejected(
+          m.notSame,
+          transactionById.get(m.transactionId ?? "")?.notSame,
+        ),
       })),
     ...transactions
-      .filter((t) => !linked.has(t.id) && Number(t.amount) > 0)
+      .filter((t) => !movementOf.has(t.id) && Number(t.amount) > 0)
       .map((t) => ({
         id: t.id,
         origin: t.externalId?.startsWith("rec:")
@@ -92,7 +108,7 @@ export async function getClarity(userId: string) {
         amount: Number(t.amount),
         date: t.date,
         direction: income.has(t.category) ? ("in" as const) : ("out" as const),
-        notSame: t.notSame,
+        notSame: rejected(t.notSame),
       })),
   ];
 
@@ -122,6 +138,7 @@ export async function getClarity(userId: string) {
       if (!t.verified) month.unconfirmed += amount;
     }
   }
+  const counted = new Set<string>();
   for (const m of movements) {
     const month = months.get(bogotaMonth(m.occurredAt));
     if (!month) continue;
@@ -135,10 +152,39 @@ export async function getClarity(userId: string) {
     } else if (m.status === "duplicate") {
       month.discarded++;
       month.discardedAmount += amount;
-    } else if (m.status === "transfer") month.transfers++;
+    } else if (m.status === "transfer" && !counted.has(m.pairId ?? "")) {
+      counted.add(m.id);
+      month.transfers++;
+    }
   }
 
+  const discarded = movements
+    .filter((m) => m.status === "duplicate")
+    .slice(0, 200);
   const byId = new Map(movements.map((m) => [m.id, m]));
+  // El que se quedó puede ser de antes del período: se busca aparte y no suma
+  const older = await db.importedMovement.findMany({
+    where: {
+      userId,
+      id: {
+        in: discarded.flatMap((m) =>
+          m.pairId && !byId.has(m.pairId) ? [m.pairId] : [],
+        ),
+      },
+    },
+  });
+  for (const m of older) byId.set(m.id, m);
+  const missing = older.flatMap((m) =>
+    m.transactionId && !transactionById.has(m.transactionId)
+      ? [m.transactionId]
+      : [],
+  );
+  if (missing.length)
+    for (const t of await db.transactions.findMany({
+      where: { userId, id: { in: missing } },
+    }))
+      transactionById.set(t.id, t);
+
   const known = movements
     .filter((m) => m.status === "pending" || m.status === "imported")
     .map((m) => ({
@@ -151,7 +197,7 @@ export async function getClarity(userId: string) {
       date: m.occurredAt,
       pending: m.status === "pending",
     }));
-  const usd = Number(profile?.usdPerPayment ?? 0);
+  const usd = options.suggest ? Number(profile?.usdPerPayment ?? 0) : 0;
   const pendingIn = known.some((m) => m.pending && m.direction === "in");
   const rates = usd > 0 && pendingIn ? (await getRates()).rates : [];
 
@@ -171,26 +217,23 @@ export async function getClarity(userId: string) {
           }
         : null,
     ).filter((s) => active.has(s.category)),
-    discarded: movements
-      .filter((m) => m.status === "duplicate")
-      .slice(0, 200)
-      .map((m) => {
-        const kept = byId.get(m.pairId ?? "");
-        return {
-          id: m.id,
-          source: m.source,
-          description: m.note || m.merchant || m.kind,
-          amount: Number(m.amount),
-          date: m.occurredAt,
-          kept: kept
-            ? {
-                source: kept.source,
-                description: label(kept),
-                date: kept.occurredAt,
-              }
-            : null,
-        };
-      }),
+    discarded: discarded.map((m) => {
+      const kept = byId.get(m.pairId ?? "");
+      return {
+        id: m.id,
+        source: m.source,
+        description: m.note || m.merchant || m.kind,
+        amount: Number(m.amount),
+        date: m.occurredAt,
+        kept: kept
+          ? {
+              source: kept.source,
+              description: label(kept),
+              date: kept.occurredAt,
+            }
+          : null,
+      };
+    }),
   };
 }
 

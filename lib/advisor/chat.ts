@@ -1,6 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { anthropic } from "@/lib/claude";
 import { getClarity } from "@/lib/clarity/load";
+import { sourceName } from "@/lib/imports/banks";
 import { listReceipts } from "@/lib/receipts/store";
 import { db } from "@/lib/db";
 import { bogotaDay, monthRange, parseMonthKey } from "@/lib/period";
@@ -312,7 +313,7 @@ export async function readSection(userId: string, input: unknown) {
         estado: m.status,
       }));
     case "repetidos_y_claridad": {
-      const clarity = await getClarity(userId);
+      const clarity = await getClarity(userId, { suggest: false });
       const brief = (e: {
         description: string;
         amount: number;
@@ -321,6 +322,17 @@ export async function readSection(userId: string, input: unknown) {
         nombre: e.description,
         valor: e.amount,
         fecha: day(e.date),
+      });
+      const side = (e: (typeof clarity.pairs)[number]["keep"]) => ({
+        ...brief(e),
+        sentido: e.direction === "in" ? "entra" : "sale",
+        origen: {
+          bank: "banco",
+          list: "lista propia",
+          typed: "escrito a mano",
+          auto: "recurrente automático",
+        }[e.origin],
+        ...(e.origin === "bank" ? { banco: sourceName(e.source) } : {}),
       });
       return {
         meses: clarity.months.map((m) => ({
@@ -340,8 +352,8 @@ export async function readSection(userId: string, input: unknown) {
             charge: "posible cobro doble del comercio",
           }[p.kind],
           razon: p.reason,
-          uno: brief(p.keep),
-          otro: brief(p.other),
+          uno: side(p.keep),
+          otro: side(p.other),
         })),
         ya_descartados: clarity.discarded.slice(0, 40).map((d) => ({
           ...brief(d),

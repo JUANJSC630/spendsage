@@ -1328,6 +1328,200 @@ describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
       ).toBe(0);
     });
 
+    describe("traslados y repetidos, casos delicados", () => {
+      /** Sale de un banco y entra a otro el mismo valor. */
+      const between = async () => {
+        await upload([
+          row({ day: today, description: "Descuento Transferencia" }),
+        ]);
+        await upload(
+          [row({ day: today, description: "Abono", direction: "in" })],
+          { bank: "nequi" },
+        );
+        const [pair] = (await clarity()).pairs;
+        return {
+          action: "transfer",
+          keepId: pair.keep.id as string,
+          otherId: pair.other.id as string,
+        };
+      };
+      const month = async () => (await clarity()).months.pop();
+
+      it("un traslado de dos puntas cuenta como uno", async () => {
+        as(ANA);
+        await answer(await between());
+        expect((await month()).transfers).toBe(1);
+      });
+
+      it("si falla la segunda punta no queda nada a medias", async () => {
+        as(ANA);
+        const pair = await between();
+        await db.$executeRawUnsafe(
+          `CREATE FUNCTION fail_in() RETURNS trigger AS $$ BEGIN
+             IF NEW.status = 'transfer' AND NEW.direction = 'in'
+             THEN RAISE EXCEPTION 'falla de prueba'; END IF; RETURN NEW;
+           END $$ LANGUAGE plpgsql`,
+        );
+        await db.$executeRawUnsafe(
+          `CREATE TRIGGER fail_in BEFORE UPDATE ON "ImportedMovement"
+           FOR EACH ROW EXECUTE FUNCTION fail_in()`,
+        );
+        try {
+          expect((await answer(pair)).status).toBe(500);
+        } finally {
+          await db.$executeRawUnsafe(`DROP FUNCTION fail_in CASCADE`);
+        }
+        const where = { status: "transfer" };
+        expect(await db.importedMovement.count({ where })).toBe(0);
+        // Reintentar funciona
+        expect((await answer(pair)).status).toBe(200);
+        expect(await db.importedMovement.count({ where })).toBe(2);
+      });
+
+      it("lo escrito a mano no suma si era un traslado, y no se pierde", async () => {
+        as(ANA);
+        await typed({ description: "Ahorro mío", amount: "97000" });
+        const pair = await between();
+        expect(await db.transactions.findMany()).toMatchObject([
+          { externalId: expect.stringMatching(/^man:/) },
+        ]);
+        expect((await month()).out).toBe(97000);
+        await answer(pair);
+        expect(await month()).toMatchObject({ in: 0, out: 0 });
+        const out = await db.importedMovement.findFirst({
+          where: { direction: "out" },
+        });
+        expect(out).toMatchObject({ status: "transfer", note: "Ahorro mío" });
+
+        // Si se arrepiente, vuelve con su nombre
+        const { PATCH } =
+          await import("@/app/api/movements/[movementId]/route");
+        await PATCH(
+          request({ action: "classify", category: "mercado_alimentacion" }),
+          { params: { movementId: out?.id ?? "" } },
+        );
+        expect(await db.transactions.findMany()).toMatchObject([
+          { description: "Ahorro mío", amount: "97000" },
+        ]);
+      });
+
+      it("no une una entrada con una salida", async () => {
+        as(ANA);
+        const expense = await typed();
+        const income = await typed({ category: "ingreso_freelance" });
+        const merge = {
+          action: "merge",
+          keepId: expense.id,
+          otherId: income.id,
+        };
+        expect((await answer(merge)).status).toBe(404);
+        await upload([row({ day: today, description: "OTRO COMERCIO" })]);
+        const bank = await db.importedMovement.findFirst();
+        expect((await answer({ ...merge, keepId: bank?.id })).status).toBe(404);
+        expect(await db.transactions.count()).toBe(2);
+      });
+
+      it("recuerda que son distintos cuando el banco confirma uno", async () => {
+        as(ANA);
+        const first = await typed({ amount: "97000" });
+        const second = await typed({
+          amount: "97000",
+          date: new Date(Date.parse(`${today}T17:00:00Z`) - 86_400_000),
+        });
+        await answer({
+          action: "different",
+          keepId: first.id,
+          otherId: second.id,
+        });
+        await upload([row({ day: today, description: "MOVILIDAD" })]);
+        expect(await db.transactions.count({ where: { verified: true } })).toBe(
+          1,
+        );
+        expect((await clarity()).pairs).toEqual([]);
+      });
+
+      it("muestra con cuál se quedó aunque sea de antes del período", async () => {
+        as(ANA);
+        const { start } = await import("@/lib/period").then((p) => {
+          const now = p.today();
+          const date = new Date(Date.UTC(now.year, now.month - 4));
+          return p.monthRange(date.getUTCFullYear(), date.getUTCMonth() + 1);
+        });
+        const base = {
+          userId: ANA,
+          source: "davivienda",
+          direction: "out",
+          amount: 5000,
+          kind: "Compra",
+        };
+        const kept = await db.importedMovement.create({
+          data: {
+            ...base,
+            externalId: "viejo",
+            merchant: "TIENDA VIEJA",
+            status: "ignored",
+            occurredAt: new Date(start.getTime() - 3_600_000),
+          },
+        });
+        await db.importedMovement.create({
+          data: {
+            ...base,
+            externalId: "nuevo",
+            status: "duplicate",
+            pairId: kept.id,
+            occurredAt: new Date(start.getTime() + 3_600_000),
+          },
+        });
+        const { discarded, months } = await clarity();
+        expect(discarded).toMatchObject([
+          { kept: { description: "TIENDA VIEJA" } },
+        ]);
+        expect(months[0]).toMatchObject({ out: 0, discarded: 1 });
+      });
+
+      it("una salida no se clasifica como ingreso, ni deja regla", async () => {
+        as(ANA);
+        await upload([row({ day: today, description: "COMERCIO X" })]);
+        const movement = await db.importedMovement.findFirst();
+        const { POST } = await import("@/app/api/movements/classify/route");
+        const classify = (category: string) =>
+          POST(request({ items: [{ movementId: movement?.id, category }] }));
+        expect((await classify("ingreso_freelance")).status).toBe(400);
+        expect((await classify("no_existe")).status).toBe(400);
+        expect(await db.transactions.count()).toBe(0);
+        expect(await db.merchantRule.count()).toBe(0);
+        expect((await classify("mercado_alimentacion")).status).toBe(200);
+      });
+
+      it("el asesor distingue las puntas y no consulta la TRM por esto", async () => {
+        as(ANA);
+        await between();
+        await db.incomeProfile.create({
+          data: { userId: ANA, usdPerPayment: 400 },
+        });
+        const { readSection } = await import("@/lib/advisor/chat");
+        const fetched = vi.spyOn(globalThis, "fetch");
+        const section = await readSection(ANA, {
+          seccion: "repetidos_y_claridad",
+        });
+        expect(fetched).not.toHaveBeenCalled();
+        fetched.mockRestore();
+        const [pair] = (
+          section as { por_confirmar: { uno: object; otro: object }[] }
+        ).por_confirmar;
+        expect([pair.uno, pair.otro]).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              banco: "Davivienda",
+              sentido: "sale",
+              origen: "banco",
+            }),
+            expect.objectContaining({ banco: "Nequi", sentido: "entra" }),
+          ]),
+        );
+      });
+    });
+
     it("un nombre propio sirve para reconocer el siguiente pago", async () => {
       as(ANA);
       await upload([

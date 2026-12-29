@@ -11,7 +11,11 @@ export function ClarityCard({ months }: { months: MonthClarity[] }) {
   const [chosen, setChosen] = useState<string | null>(null);
   const month =
     months.find((m) => m.key === chosen) ?? months[months.length - 1];
-  if (!month || months.every((m) => !m.in && !m.out)) return null;
+  if (
+    !month ||
+    months.every((m) => !m.in && !m.out && !m.transfers && !m.discarded)
+  )
+    return null;
 
   return (
     <section className="mb-5 rounded-2xl bg-slate-50 p-4 sm:p-6">

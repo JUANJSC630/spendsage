@@ -703,7 +703,10 @@ export async function reviewMovement(
   );
 }
 
-/** Clasifica varios movimientos pendientes y concilia una sola vez. */
+/**
+ * Clasifica varios movimientos pendientes y concilia una sola vez. Devuelve
+ * null, sin guardar nada, si una categoría no existe o es del otro sentido.
+ */
 export async function classifyMovements(
   userId: string,
   items: { movementId: string; category: string }[],
@@ -719,6 +722,24 @@ export async function classifyMovements(
         },
       });
       const categoryOf = new Map(items.map((i) => [i.movementId, i.category]));
+      const known = await tx.category.findMany({
+        where: {
+          slug: { in: Array.from(new Set(categoryOf.values())) },
+          OR: [{ userId }, { isDefault: true }],
+        },
+        select: { slug: true, type: true },
+      });
+      const slugs = new Set(known.map((c) => c.slug));
+      const allowed = new Set(
+        known.map((c) => `${c.type === "income" ? "in" : "out"}|${c.slug}`),
+      );
+      if (
+        items.some((i) => !slugs.has(i.category)) ||
+        movements.some(
+          (m) => !allowed.has(`${m.direction}|${categoryOf.get(m.id)}`),
+        )
+      )
+        return null;
       for (const movement of movements) {
         const category = categoryOf.get(movement.id);
         if (!category) continue;

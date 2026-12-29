@@ -1,15 +1,47 @@
+import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
-import {
-  absorb,
-  lockUser,
-  reconcile,
-  reviewMovement,
-} from "@/lib/ingest/store";
+import { absorb, lockUser, reconcile } from "@/lib/ingest/store";
 import { isGenericMerchant } from "@/lib/ingest/parse";
 import { movementName } from "@/lib/ingest/reconcile";
 
 const isLive = (status: string) =>
   status === "pending" || status === "imported";
+
+/**
+ * Una punta de un traslado confirmado. Su transacción se quita para que no sume
+ * en ningún total, aunque la haya escrito la persona: su nombre y su categoría
+ * pasan al movimiento, que la vuelve a crear si después lo clasifica.
+ */
+async function markTransfer(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  movement: { id: string; transactionId: string | null },
+  pairId: string,
+) {
+  const linked = movement.transactionId
+    ? await tx.transactions.findFirst({
+        where: { id: movement.transactionId, userId },
+      })
+    : null;
+  if (linked) {
+    await tx.receipt.updateMany({
+      where: { userId, transactionId: linked.id },
+      data: { transactionId: null, movementId: movement.id },
+    });
+    await tx.transactions.delete({ where: { id: linked.id } });
+  }
+  await tx.importedMovement.update({
+    where: { id: movement.id },
+    data: {
+      status: "transfer",
+      transactionId: null,
+      pairId,
+      ...(linked && !linked.externalId?.startsWith("mov:")
+        ? { note: linked.description.slice(0, 200), category: linked.category }
+        : {}),
+    },
+  });
+}
 
 /** Respuesta de la persona a un posible repetido. false si no son suyos. */
 export async function answerPair(
@@ -19,25 +51,6 @@ export async function answerPair(
   otherId: string,
 ) {
   if (keepId === otherId) return false;
-  if (action === "transfer") {
-    const found = await db.importedMovement.count({
-      where: {
-        userId,
-        id: { in: [keepId, otherId] },
-        status: { in: ["pending", "imported"] },
-      },
-    });
-    if (found !== 2) return false;
-    for (const id of [keepId, otherId])
-      await reviewMovement(
-        userId,
-        id,
-        { action: "transfer" },
-        isGenericMerchant,
-      );
-    return true;
-  }
-
   return db.$transaction(
     async (tx) => {
       await lockUser(tx, userId);
@@ -54,6 +67,28 @@ export async function answerPair(
         return true;
       }
       if (movements.some((m) => !isLive(m.status))) return false;
+      if (action === "transfer") {
+        if (movements.length !== 2) return false;
+        const [a, b] = movements;
+        await markTransfer(tx, userId, a, b.id);
+        await markTransfer(tx, userId, b, a.id);
+        return true;
+      }
+
+      const income = new Set(
+        (
+          await tx.category.findMany({
+            where: { OR: [{ userId }, { isDefault: true }], type: "income" },
+            select: { slug: true },
+          })
+        ).map((c) => c.slug),
+      );
+      // Una entrada y una salida nunca son el mismo registro
+      const directions = new Set([
+        ...movements.map((m) => m.direction),
+        ...transactions.map((t) => (income.has(t.category) ? "in" : "out")),
+      ]);
+      if (directions.size !== 1) return false;
       // Una transacción que ya es de un movimiento se une por ese movimiento
       const taken = await tx.importedMovement.count({
         where: { userId, transactionId: { in: transactions.map((t) => t.id) } },
@@ -68,7 +103,6 @@ export async function answerPair(
           keep.fileKind === "list" && other.fileKind !== "list"
             ? [other, keep]
             : [keep, other];
-        if (stay.direction !== drop.direction) return false;
         await absorb(tx, userId, stay, { movement: drop });
         await tx.importedMovement.update({
           where: { id: drop.id },

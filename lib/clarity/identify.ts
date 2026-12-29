@@ -82,7 +82,7 @@ export async function identifyWithAI(
             nombre: c.name,
             para: c.type === "income" ? "entra" : "sale",
           })),
-          notas: notes,
+          notas: notes.map(maskNumbers),
           movimientos: groups.map((g, numero) => ({
             numero,
             nombre: maskNumbers(g.name),

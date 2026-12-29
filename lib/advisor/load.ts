@@ -119,7 +119,7 @@ export async function getAdvisorData(userId: string) {
     }),
   ]);
 
-  const clarity = await getClarity(userId);
+  const clarity = await getClarity(userId, { suggest: false });
   const repeated = clarity.pairs.filter((p) => p.kind === "same");
   const linked = await db.transactions.findMany({
     where: {

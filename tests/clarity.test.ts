@@ -174,4 +174,36 @@ describe("propuestas de categoría", () => {
     );
     expect(result.map((r) => r.movementId)).toEqual(["1", "2"]);
   });
+  it("tapa números de cuenta en las notas antes de enviarlas", async () => {
+    let sent = "";
+    await identifyWithAI(
+      [
+        {
+          ids: ["1"],
+          name: "X",
+          kind: "Compra",
+          direction: "out",
+          amounts: [1],
+        },
+      ],
+      [],
+      ["Le pago el arriendo a la cuenta 12345678901"],
+      async (params) => {
+        sent = JSON.stringify(params.messages);
+        return {
+          stop_reason: "tool_use",
+          content: [
+            {
+              type: "tool_use",
+              id: "t",
+              name: "proponer_categorias",
+              input: { propuestas: [] },
+            } as never,
+          ],
+        };
+      },
+    );
+    expect(sent).toContain("Le pago el arriendo a la cuenta ####");
+    expect(sent).not.toContain("12345678901");
+  });
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { Landmark, Paperclip, Pencil, Sparkles } from "lucide-react";
 import toast from "react-hot-toast";
@@ -61,7 +61,11 @@ export function MovementsClient() {
   const { data: recurring = [] } = useRecurringTransactions();
   const { data: receipts = [] } = useReceipts();
   const [tab, setTab] = useState<"pending" | "done" | "discarded">("pending");
-  const { data: clarity } = useClarity();
+  const {
+    data: clarity,
+    isLoading: clarityLoading,
+    isError: clarityError,
+  } = useClarity();
   const [found, setFound] = useState<Suggestion[]>([]);
   const { mutate: identify, isPending: identifying } = useIdentify();
   const { mutate: classify, isPending: classifying } = useClassifyMany();
@@ -70,6 +74,13 @@ export function MovementsClient() {
   const all = data?.movements ?? [];
   const pending = all.filter((m) => m.status === "pending");
   const done = all.filter((m) => m.status !== "pending");
+  // Cada cambio de nombre invalida lo que la IA propuso con el anterior
+  const renames = useRef(0);
+  const forget = (id: string) => {
+    renames.current++;
+    setFound((list) => list.filter((s) => s.movementId !== id));
+  };
+
   const discarded = clarity?.discarded ?? [];
   const rows = tab === "pending" ? pending : done;
   // Lo que ya se sabe pesa más que lo que propone la IA
@@ -106,7 +117,10 @@ export function MovementsClient() {
             [
               ["pending", `Por revisar (${pending.length})`],
               ["done", `Listos (${done.length})`],
-              ["discarded", `Repetidos (${discarded.length})`],
+              [
+                "discarded",
+                clarity ? `Repetidos (${discarded.length})` : "Repetidos",
+              ],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -133,9 +147,16 @@ export function MovementsClient() {
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
               <button
-                onClick={() =>
+                onClick={() => {
+                  const started = renames.current;
                   identify(undefined, {
                     onSuccess: (list) => {
+                      if (renames.current !== started) {
+                        toast.error(
+                          "Cambiaste un nombre mientras buscaba. Vuelve a intentarlo.",
+                        );
+                        return;
+                      }
                       setFound(list);
                       toast(
                         list.length
@@ -144,8 +165,8 @@ export function MovementsClient() {
                       );
                     },
                     onError: (e) => toast.error(e.message),
-                  })
-                }
+                  });
+                }}
                 disabled={identifying || classifying}
                 className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 disabled:opacity-50"
               >
@@ -158,7 +179,7 @@ export function MovementsClient() {
                     classify(ready, {
                       onSuccess: ({ saved }) =>
                         toast.success(`${saved} clasificados`),
-                      onError: () => toast.error("No se pudo guardar"),
+                      onError: (e) => toast.error(e.message),
                     })
                   }
                   disabled={identifying || classifying}
@@ -176,9 +197,9 @@ export function MovementsClient() {
 
         {tab === "discarded" && discarded.length > 0 ? (
           <DiscardedList rows={discarded} />
-        ) : isLoading ? (
+        ) : (tab === "discarded" ? clarityLoading : isLoading) ? (
           <div className="h-32 rounded-xl bg-slate-100 animate-pulse" />
-        ) : isError ? (
+        ) : (tab === "discarded" ? clarityError : isError) ? (
           <p className="py-10 text-center text-sm text-slate-500">
             No se pudieron cargar. Recarga la página en un momento.
           </p>
@@ -203,6 +224,7 @@ export function MovementsClient() {
                   key={m.id}
                   movement={m}
                   suggestion={suggestions.get(m.id)}
+                  onRenamed={forget}
                   receipts={receipts.filter((r) => r.link?.id === m.id)}
                   categories={categories}
                   recurring={recurring}
@@ -227,18 +249,22 @@ export function MovementsClient() {
 function MovementRow({
   movement: m,
   suggestion,
+  onRenamed,
   receipts,
   categories,
   recurring,
 }: {
   movement: Movement;
   suggestion?: Suggestion;
+  onRenamed: (id: string) => void;
   receipts: Receipt[];
   recurring: RecurringTransaction[];
   categories: TransactionCategory[];
 }) {
   const { mutate: review, isPending } = useReviewMovement();
-  const { mutate: answer, isPending: renaming } = useAnswerClarity();
+  const { mutate: answer, isPending: renaming } = useAnswerClarity(() =>
+    onRenamed(m.id),
+  );
   const incoming = m.direction === "in";
   const options = categories.filter(
     (c) => (c.type === "income") === incoming || c.slug === m.category,
