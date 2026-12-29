@@ -15,6 +15,8 @@ export interface Movement {
   occurredAt: string;
   status: "pending" | "imported" | "transfer" | "ignored";
   category: string | null;
+  /** Los archivos traen el día, pero no la hora. */
+  fromFile: boolean;
 }
 
 export interface MailConnection {

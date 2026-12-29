@@ -197,7 +197,7 @@ async function settleDebts(tx: Client, userId: string) {
  * La persona escribió a mano algo que ya se había importado. Queda una sola
  * transacción: su descripción y categoría, con la confirmación del banco.
  */
-async function mergeTyped(tx: Client, userId: string) {
+export async function mergeTyped(tx: Client, userId: string) {
   const since = new Date(Date.now() - WINDOW_DAYS * 86_400_000);
   const typed = await tx.transactions.findMany({
     where: { userId, externalId: null, date: { gte: since } },
@@ -236,7 +236,10 @@ async function mergeTyped(tx: Client, userId: string) {
     await tx.transactions.delete({ where: { id: options[0].id } });
     await tx.transactions.update({
       where: { id: own.id },
-      data: { verified: true, externalId: adoptedExternalId(movementId) },
+      data: {
+        verified: options[0].verified,
+        externalId: adoptedExternalId(movementId),
+      },
     });
     await tx.importedMovement.updateMany({
       where: { id: movementId, userId },
@@ -295,8 +298,21 @@ export async function reconcile(tx: Client, userId: string) {
   const incomeSlugs = new Set(
     categories.filter((c) => c.type === "income").map((c) => c.slug),
   );
+  // Transacciones que escribió la persona: nunca se borran solas
+  const typedIds = new Set(
+    (
+      await tx.transactions.findMany({
+        where: { userId, externalId: { startsWith: "man:" } },
+        select: { id: true },
+      })
+    ).map((t) => t.id),
+  );
   const decisions = planReconciliation({
-    movements: movements.map((m) => ({ ...m, amount: Number(m.amount) })),
+    movements: movements.map((m) => ({
+      ...m,
+      amount: Number(m.amount),
+      typed: typedIds.has(m.transactionId ?? ""),
+    })),
     withdrawals: withdrawals.map((w) => ({
       amount: Number(w.amount),
       occurredAt: w.occurredAt,
@@ -325,7 +341,26 @@ export async function reconcile(tx: Client, userId: string) {
     const close = (data: Prisma.ImportedMovementUpdateInput) =>
       tx.importedMovement.update({ where: { id: movement.id }, data });
 
-    if (d.type === "pair") {
+    if (d.type === "copy") {
+      await close({ status: "duplicate", pairId: d.withId });
+    } else if (d.type === "cardPayment") {
+      // La transacción que creó la app deja de contar: ya cuentan las compras
+      const paid = movement.transactionId
+        ? await tx.transactions.findFirst({
+            where: { id: movement.transactionId, userId },
+          })
+        : null;
+      if (paid) await tx.transactions.delete({ where: { id: paid.id } });
+      await close({
+        status: "transfer",
+        pairId: d.withId,
+        transactionId: null,
+      });
+      await tx.importedMovement.update({
+        where: { id: d.withId },
+        data: { status: "transfer", pairId: movement.id },
+      });
+    } else if (d.type === "pair") {
       await close({ status: d.status, pairId: d.withId });
       await tx.importedMovement.update({
         where: { id: d.withId },
@@ -336,7 +371,10 @@ export async function reconcile(tx: Client, userId: string) {
     } else if (d.type === "manual") {
       await tx.transactions.update({
         where: { id: d.transactionId },
-        data: { verified: true, externalId: adoptedExternalId(movement.id) },
+        data: {
+          verified: movement.fileKind !== "list",
+          externalId: adoptedExternalId(movement.id),
+        },
       });
       await close({ status: "imported", transactionId: d.transactionId });
     } else if (d.type === "import") {
@@ -373,7 +411,8 @@ export const importMovement = (
       description: describe(movement),
       amount: String(Number(movement.amount)),
       date: movement.occurredAt,
-      verified: true,
+      // Una lista propia no es confirmación del banco
+      verified: movement.fileKind !== "list",
     },
   });
 };
@@ -438,7 +477,7 @@ async function confirmRecurring(
 }
 
 /** Deshace el vínculo con el banco. Solo borra lo que creó la importación. */
-async function unlink(
+export async function unlink(
   tx: Client,
   linked: { id: string; externalId: string | null },
   movementId: string,

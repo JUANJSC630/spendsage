@@ -6,6 +6,10 @@ const KNOWN: [RegExp, string][] = [
     /\b(ADDI|SISTECREDITO|CREDIORBE|COLOMBIANA DE COMERCI\w*|ALKOMPRAR|NU COMPA\w*|NU CF|TARJETA CODENSA|TUYA)\b/,
     "creditos_cuotas",
   ],
+  [
+    /\b(GMF|GRAVAMEN|4X1000|4 X 1000|IMPUESTO|RETEFUENTE|DIAN)\b/,
+    "impuestos_tasas",
+  ],
   [/\bCELSIA INTERNET\b/, "telecomunicaciones"],
   [
     /\b(CELSIA|CELSIACOLOMBIA|ACUEDUCTO|ACUAVALLE|GASES DE|VANTI|EPM|ENEL|EMCALI|AFINIA|AIR E|ESSA)\b/,

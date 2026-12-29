@@ -39,3 +39,6 @@ next-env.d.ts
 # vscode
 .vscode
 .vscode/settings.json
+
+# copiado de pdfjs-dist al compilar
+/public/pdf.worker.min.js

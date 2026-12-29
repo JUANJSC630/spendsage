@@ -85,3 +85,22 @@ Las deudas salen de los correos de Addi, Sistecrédito y el extracto de Nu. Sist
 ```bash
 TEST_DATABASE=1 DATABASE_URL=postgresql://... yarn test
 ```
+
+## Archivos: extractos y listas de gastos
+
+En **Archivos** (`/import`) se suben PDF, `.xlsx`, CSV o los `.xls` de banco que en realidad son texto o HTML.
+
+1. El navegador abre el archivo (`lib/imports/read-file.ts`). Ni el archivo ni la contraseña del PDF llegan al servidor.
+2. `lib/imports/rows.ts` detecta columnas, fechas y valores. Si el extracto trae saldos, comprueba que cada valor cuadre.
+3. La persona revisa, excluye filas o cambia el sentido, y guarda. `POST /api/imports` recibe hasta 200 filas por vez.
+4. La conciliación une cada fila con lo que ya llegó por correo o en otro archivo: mismo banco, sentido y valor, a 3 días o menos.
+
+Reglas:
+
+- **Repetidos:** subir el mismo archivo, o uno con fechas que se cruzan, no duplica.
+- **Tarjeta:** las compras son el gasto. El pago de la tarjeta desde el banco se marca como traslado.
+- **Lista propia:** se une con cualquier banco, pero no cuenta como confirmación bancaria.
+- **Quitar un archivo** borra lo que agregó. Lo escrito a mano y lo del correo se conserva.
+- **Leer con IA** es opcional: envía el texto a Claude con los números largos tapados y descarta los valores que no estén en el archivo.
+
+No se leen fotos, PDF escaneados ni Excel con contraseña.

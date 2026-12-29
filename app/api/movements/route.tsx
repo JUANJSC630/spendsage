@@ -47,6 +47,7 @@ export async function GET() {
         remembers: r.direction === "out" && !isGenericMerchant(r.merchant),
         occurredAt: r.occurredAt,
         status: r.status,
+        fromFile: !!r.fileId,
         category: r.transactionId
           ? (categoryOf.get(r.transactionId) ?? null)
           : null,

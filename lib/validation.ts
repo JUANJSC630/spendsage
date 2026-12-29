@@ -180,3 +180,31 @@ export const reviewSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("transfer") }),
   z.object({ action: z.literal("ignore") }),
 ]);
+
+export const importSchema = z.object({
+  importId: z.string().uuid().optional(),
+  name: text(200),
+  kind: z.enum(["bank", "card", "list"]),
+  bank: z
+    .string()
+    .regex(/^[a-z]{2,20}$/)
+    .default("otro"),
+  rows: z
+    .array(
+      z.object({
+        day: z.string().regex(/^20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/),
+        description: z.string().trim().max(200).default(""),
+        amount: z.number().positive().max(100_000_000_000),
+        direction: z.enum(["in", "out"]),
+        category: z.string().trim().max(80).nullish(),
+        copy: z.number().int().min(0).max(1000).default(0),
+      }),
+    )
+    .min(1)
+    .max(200),
+});
+
+export const extractSchema = z.object({
+  text: z.string().trim().min(1).max(14_000),
+  card: z.boolean().default(false),
+});
