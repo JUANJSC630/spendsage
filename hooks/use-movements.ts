@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@clerk/nextjs";
 import { recurringKeys } from "./use-recurring-transactions";
+import { receiptKeys } from "./use-receipts";
 import { salaryKeys } from "./use-salary";
 import { transactionKeys } from "./use-transactions";
 
@@ -11,6 +12,8 @@ export interface Movement {
   amount: number;
   kind: string;
   merchant: string;
+  /** Nombre que la persona le dio en su lista. */
+  note: string | null;
   remembers: boolean;
   occurredAt: string;
   status: "pending" | "imported" | "transfer" | "ignored";
@@ -27,7 +30,19 @@ export interface MailConnection {
   unreadable: number;
 }
 
+interface SimilarEntry {
+  id: string;
+  description: string;
+  amount: number;
+  date: string;
+}
+export interface Similar {
+  bank: SimilarEntry;
+  own: SimilarEntry;
+}
+
 interface MovementsResponse {
+  similar: Similar[];
   movements: Movement[];
   connections: MailConnection[];
 }
@@ -36,7 +51,9 @@ export type ReviewInput =
   | { action: "classify"; category: string }
   | { action: "recurring"; recurringId: string }
   | { action: "transfer" }
-  | { action: "ignore" };
+  | { action: "ignore" }
+  | { action: "same"; otherId: string }
+  | { action: "different"; otherId: string };
 
 export const movementKeys = { all: ["movements"] as const };
 
@@ -69,6 +86,7 @@ export function useReviewMovement() {
       queryClient.invalidateQueries({ queryKey: transactionKeys.list() });
       queryClient.invalidateQueries({ queryKey: recurringKeys.list() });
       queryClient.invalidateQueries({ queryKey: salaryKeys.all });
+      queryClient.invalidateQueries({ queryKey: receiptKeys.all });
     },
   });
 }

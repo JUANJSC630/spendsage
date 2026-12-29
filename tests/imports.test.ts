@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { findSimilar } from "@/lib/ingest/similar";
+import { extractReceipt } from "@/lib/receipts/extract";
+import { matchReceipt } from "@/lib/receipts/match";
+import { readReceipt } from "@/lib/receipts/read";
 import { detectBank } from "@/lib/imports/banks";
 import { extractWithAI, verifyRows } from "@/lib/imports/extract";
 import { guessFile, parseFile } from "@/lib/imports/parse-file";
@@ -222,7 +226,7 @@ describe("reconocer el archivo", () => {
       guessFile(table("Nu Colombia\nPago mínimo;1"), "x.csv"),
     ).toMatchObject({ bank: "nu", kind: "card" });
     // Sin banco reconocible, la persona lo elige
-    expect(guessFile(table("Fecha;Saldo"), "extracto.csv")).toEqual({
+    expect(guessFile(table("Fecha;Saldo"), "extracto.csv")).toMatchObject({
       bank: "",
       kind: "bank",
     });
@@ -283,4 +287,136 @@ describe("lectura con IA", () => {
   });
   it("divide sin cortar líneas", () =>
     expect(splitText(["aaaa", "bbbb", "cc"], 9)).toEqual(["aaaa\nbbbb", "cc"]));
+});
+
+describe("facturas", () => {
+  it("lee total, fecha y comercio sin confundir subtotal ni vencimiento", () =>
+    expect(
+      readReceipt(
+        [
+          "FACTURA ELECTRÓNICA FE-1020",
+          "Tienda Ejemplo SAS",
+          "NIT 900000000-1",
+          "Fecha de vencimiento: 30/11/2026",
+          "Fecha de emisión: 05/10/2026",
+          "Subtotal $ 42.017",
+          "Total IVA $ 7.983",
+          "TOTAL A PAGAR",
+          "$ 50.000",
+        ],
+        2026,
+      ),
+    ).toEqual({
+      store: "Tienda Ejemplo SAS",
+      amount: 50000,
+      day: "2026-10-05",
+    }));
+  it("lo que no está queda vacío", () =>
+    expect(readReceipt(["Gracias por su compra", "Ref 10-20"], 2026)).toEqual({
+      store: "Gracias por su compra",
+      amount: null,
+      day: null,
+    }));
+  it("la IA puede dejar datos vacíos", async () =>
+    expect(
+      await extractReceipt({ text: "x" }, async () => ({
+        stop_reason: "tool_use",
+        content: [
+          {
+            type: "tool_use",
+            id: "t",
+            name: "guardar_factura",
+            input: { comercio: "Tienda", valor: "$ 12.500", fecha: "" },
+          } as never,
+        ],
+      })),
+    ).toEqual({ store: "Tienda", amount: 12500, day: null }));
+
+  const paidAt = new Date("2026-10-05T17:00:00Z");
+  const receipt = {
+    amount: 50000,
+    paidAt,
+    movementId: null,
+    transactionId: null,
+    unlinked: false,
+  };
+  const pay = (id: string, amount = 50000, days = 0) => ({
+    type: "movement" as const,
+    id,
+    description: id,
+    amount,
+    date: new Date(paidAt.getTime() + days * 86_400_000),
+  });
+  it("enlaza sola con un único pago exacto y pregunta si hay duda", () => {
+    expect(matchReceipt(receipt, [pay("a", 50000, 2)]).link?.id).toBe("a");
+    expect(matchReceipt(receipt, [pay("a"), pay("b")])).toMatchObject({
+      link: null,
+      options: [{ id: "a" }, { id: "b" }],
+    });
+    expect(matchReceipt(receipt, [pay("a", 50350)])).toMatchObject({
+      link: null,
+      options: [{ id: "a" }],
+    });
+    expect(matchReceipt(receipt, [pay("a", 90000)]).options).toEqual([]);
+  });
+  it("respeta lo que eligió la persona", () => {
+    expect(
+      matchReceipt({ ...receipt, movementId: "b" }, [pay("a"), pay("b", 1)])
+        .link?.id,
+    ).toBe("b");
+    expect(
+      matchReceipt({ ...receipt, unlinked: true }, [pay("a")]).link,
+    ).toBeNull();
+  });
+});
+
+describe("parecidos", () => {
+  const entry = (id: string, amount: number, day = 5, o = {}) => ({
+    id,
+    description: "",
+    amount,
+    date: new Date(Date.UTC(2026, 9, day, 17)),
+    direction: "out" as const,
+    notSame: [] as string[],
+    ...o,
+  });
+  const ids = (r: ReturnType<typeof findSimilar>) =>
+    r.map((p) => `${p.own.id}-${p.bank.id}`);
+  it("propone valores cercanos, uno a uno y el mejor primero", () =>
+    expect(
+      ids(
+        findSimilar(
+          [entry("b1", 50350), entry("b2", 51500)],
+          [entry("o1", 50000), entry("o2", 51000)],
+        ),
+      ),
+    ).toEqual(["o1-b1", "o2-b2"]));
+  it("con el mismo nombre acepta más diferencia", () => {
+    expect(ids(findSimilar([entry("b", 60000)], [entry("o", 50000)]))).toEqual(
+      [],
+    );
+    const named = { description: "Mercado EJEMPLO" };
+    expect(
+      ids(
+        findSimilar(
+          [entry("b", 60000, 5, named)],
+          [entry("o", 50000, 6, { description: "ejemplo" })],
+        ),
+      ),
+    ).toEqual(["o-b"]);
+  });
+  it("no insiste con lo descartado ni mezcla entradas con salidas", () => {
+    expect(
+      findSimilar(
+        [entry("b", 50350, 5, { notSame: ["o"] })],
+        [entry("o", 50000)],
+      ),
+    ).toEqual([]);
+    expect(
+      findSimilar(
+        [entry("b", 50350, 5, { direction: "in" })],
+        [entry("o", 50000)],
+      ),
+    ).toEqual([]);
+  });
 });

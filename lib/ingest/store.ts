@@ -24,7 +24,7 @@ import {
   sameUsdEvent,
   withoutCopies,
 } from "./copies";
-import { planReconciliation } from "./reconcile";
+import { movementName, planReconciliation } from "./reconcile";
 
 type Client = Prisma.TransactionClient;
 
@@ -34,8 +34,11 @@ export const INCOME_CATEGORY = "ingreso_freelance";
 export const movementExternalId = (id: string) => `mov:${id}`;
 export const adoptedExternalId = (id: string) => `man:${id}`;
 
-const describe = (m: { merchant: string; kind: string }) =>
-  (m.merchant || m.kind).slice(0, 200);
+const describe = (m: {
+  merchant: string;
+  kind: string;
+  note?: string | null;
+}) => (m.note || m.merchant || m.kind).slice(0, 200);
 
 /** Una sola conciliación a la vez por persona. */
 export const lockUser = (tx: Client, userId: string) =>
@@ -342,6 +345,14 @@ export async function reconcile(tx: Client, userId: string) {
       tx.importedMovement.update({ where: { id: movement.id }, data });
 
     if (d.type === "copy") {
+      const keep = movementById.get(d.withId);
+      if (!keep) continue;
+      movementById.set(
+        keep.id,
+        movement.fileKind === "list"
+          ? await absorb(tx, userId, keep, { movement })
+          : await inherit(tx, keep, movement),
+      );
       await close({ status: "duplicate", pairId: d.withId });
     } else if (d.type === "cardPayment") {
       // La transacción que creó la app deja de contar: ya cuentan las compras
@@ -366,6 +377,9 @@ export async function reconcile(tx: Client, userId: string) {
         where: { id: d.withId },
         data: { pairId: movement.id },
       });
+      const keep = movementById.get(d.withId);
+      if (keep && d.status === "duplicate")
+        movementById.set(keep.id, await inherit(tx, keep, movement));
     } else if (d.type === "transfer") {
       await close({ status: "transfer" });
     } else if (d.type === "manual") {
@@ -392,6 +406,110 @@ export async function reconcile(tx: Client, userId: string) {
 
 type MovementData = Prisma.ImportedMovementGetPayload<object>;
 type RecurringData = Prisma.RecurringTransactionGetPayload<object>;
+
+/** Pasa el nombre y la categoría que ya se conocían al aviso que se queda. */
+async function inherit(tx: Client, keep: MovementData, from: MovementData) {
+  const note = keep.note ?? from.note;
+  const category = keep.category ?? from.category;
+  if (note === keep.note && category === keep.category) return keep;
+  return tx.importedMovement.update({
+    where: { id: keep.id },
+    data: { note, category },
+  });
+}
+
+/**
+ * Une al movimiento del banco lo que escribió la persona, en su lista o a mano.
+ * Queda una sola transacción: valor y fecha del banco, nombre y categoría de
+ * la persona.
+ */
+export async function absorb(
+  tx: Client,
+  userId: string,
+  bank: MovementData,
+  own: { movement: MovementData } | { transactionId: string },
+): Promise<MovementData> {
+  const list = "movement" in own ? own.movement : null;
+  const ownId =
+    "movement" in own ? own.movement.transactionId : own.transactionId;
+  const [ownTx, bankTx] = await Promise.all(
+    [ownId, bank.transactionId].map((id) =>
+      id ? tx.transactions.findFirst({ where: { id, userId } }) : null,
+    ),
+  );
+  // Un recurrente o algo escrito a mano ya tiene el mejor nombre
+  const bankWins =
+    !!bankTx && bankTx.externalId !== movementExternalId(bank.id);
+  const keep = bankWins ? bankTx : (ownTx ?? bankTx);
+  const drop = keep === ownTx ? bankTx : ownTx;
+  if (drop && drop.id !== keep?.id)
+    await tx.transactions.delete({ where: { id: drop.id } });
+
+  const note = (list ? list.merchant : ownTx?.description) || bank.note;
+  const category = list?.category ?? ownTx?.category ?? bank.category;
+  if (keep) {
+    const external = keep.externalId;
+    const isMovement = external?.startsWith("mov:");
+    await tx.transactions.update({
+      where: { id: keep.id },
+      data: {
+        amount: String(Number(bank.amount)),
+        date: bank.occurredAt,
+        verified: bank.fileKind !== "list",
+        externalId: isMovement
+          ? movementExternalId(bank.id)
+          : external?.startsWith("rec:")
+            ? external
+            : adoptedExternalId(bank.id),
+        ...(isMovement
+          ? {
+              // Si ya le cambió el nombre a mano, se respeta
+              ...(keep.description === describe(bank) || keep === ownTx
+                ? { description: describe({ ...bank, note }) }
+                : {}),
+              ...(category ? { category } : {}),
+            }
+          : {}),
+      },
+    });
+  }
+  if (list)
+    await tx.importedMovement.update({
+      where: { id: list.id },
+      // Si se quita el archivo del banco, la lista vuelve ya clasificada
+      data: { transactionId: null, category },
+    });
+  // Los soportes siguen al pago
+  if (ownId)
+    await tx.receipt.updateMany({
+      where: { userId, transactionId: ownId },
+      data: { transactionId: null, movementId: bank.id },
+    });
+  if (list)
+    await tx.receipt.updateMany({
+      where: { userId, movementId: list.id },
+      data: { movementId: bank.id },
+    });
+  if (list)
+    await tx.paymentItem.updateMany({
+      where: { userId, movementId: list.id },
+      data: { movementId: bank.id },
+    });
+  const decided =
+    list && ["transfer", "ignored"].includes(list.status) ? list.status : null;
+  return tx.importedMovement.update({
+    where: { id: bank.id },
+    data: {
+      note: note?.slice(0, 200),
+      category,
+      ...(keep
+        ? { status: "imported", transactionId: keep.id }
+        : decided && bank.status === "pending"
+          ? { status: decided }
+          : {}),
+    },
+  });
+}
 
 /** Crea la transacción de un movimiento o, si ya existe, cambia su categoría. */
 export const importMovement = (
@@ -498,7 +616,10 @@ export type Review =
   | { action: "classify"; category: string; remember: boolean }
   | { action: "recurring"; recurringId: string }
   | { action: "transfer" }
-  | { action: "ignore" };
+  | { action: "ignore" }
+  /** `otherId`: fila de la lista o transacción escrita a mano. */
+  | { action: "same"; otherId: string }
+  | { action: "different"; otherId: string };
 
 /** Decisión de la persona sobre un movimiento. Devuelve null si no es suyo. */
 export async function reviewMovement(
@@ -521,7 +642,41 @@ export async function reviewMovement(
           })
         : null;
 
-      if (review.action === "classify") {
+      if (review.action === "different") {
+        await tx.importedMovement.update({
+          where: { id: movement.id },
+          data: { notSame: { push: review.otherId } },
+        });
+      } else if (review.action === "same") {
+        const list = await tx.importedMovement.findFirst({
+          where: {
+            id: review.otherId,
+            userId,
+            fileKind: "list",
+            status: { not: "duplicate" },
+          },
+        });
+        const typed = list
+          ? null
+          : await tx.transactions.findFirst({
+              where: { id: review.otherId, userId, externalId: null },
+            });
+        if (
+          movement.fileKind === "list" ||
+          movement.status === "duplicate" ||
+          (!list && !typed)
+        )
+          return null;
+        if (list) {
+          await absorb(tx, userId, movement, { movement: list });
+          await tx.importedMovement.update({
+            where: { id: list.id },
+            data: { status: "duplicate", pairId: movement.id },
+          });
+        } else if (typed)
+          await absorb(tx, userId, movement, { transactionId: typed.id });
+        await reconcile(tx, userId);
+      } else if (review.action === "classify") {
         const transaction = linked
           ? await tx.transactions.update({
               where: { id: linked.id },
@@ -531,9 +686,9 @@ export async function reviewMovement(
         if (
           review.remember &&
           movement.direction === "out" &&
-          !isGeneric(movement.merchant)
+          !isGeneric(movementName(movement))
         ) {
-          const merchant = normalizeText(movement.merchant);
+          const merchant = normalizeText(movementName(movement));
           await tx.merchantRule.upsert({
             where: { userId_merchant: { userId, merchant } },
             update: { category: review.category },
@@ -554,10 +709,12 @@ export async function reviewMovement(
         const month = bogotaMonth(movement.occurredAt);
         const id = await confirmRecurring(tx, userId, item, month, movement);
         // Aprende el nombre del comercio para el próximo mes
-        if (!item.matchText && !isGeneric(movement.merchant))
+        if (!item.matchText && !isGeneric(movementName(movement)))
           await tx.recurringTransaction.update({
             where: { id: item.id },
-            data: { matchText: normalizeText(movement.merchant).slice(0, 80) },
+            data: {
+              matchText: normalizeText(movementName(movement)).slice(0, 80),
+            },
           });
         await tx.importedMovement.update({
           where: { id: movement.id },

@@ -12,6 +12,9 @@ import {
   readFile,
   type FileContent,
 } from "@/lib/imports/read-file";
+import { guessFile } from "@/lib/imports/parse-file";
+import { ReceiptForm } from "./ReceiptForm";
+import { ReceiptList } from "./ReceiptList";
 import { FilePreview } from "./FilePreview";
 import { ImportHistory } from "./ImportHistory";
 
@@ -23,6 +26,7 @@ export function ImportClient() {
   const [password, setPassword] = useState<{ wrong: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
+  const [isReceipt, setIsReceipt] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [toReview, setToReview] = useState(false);
   const file = queue[0];
@@ -32,7 +36,12 @@ export function ImportClient() {
     setError(null);
     setContent(null);
     try {
-      setContent(await readFile(next, key));
+      const read = await readFile(next, key);
+      setIsReceipt(
+        read.type === "image" ||
+          (read.type === "lines" && guessFile(read, next.name).receipt),
+      );
+      setContent(read);
       setPassword(null);
     } catch (e) {
       if (e instanceof PasswordError) setPassword({ wrong: e.wrong });
@@ -74,14 +83,14 @@ export function ImportClient() {
         Archivos
       </h1>
       <p className="text-sm text-slate-500 mt-1 mb-6">
-        Sube extractos, movimientos de tarjeta o tu propia lista de gastos
+        Sube extractos, listas de gastos, facturas y recibos
       </p>
 
       <input
         ref={input}
         type="file"
         multiple
-        accept=".pdf,.xlsx,.xls,.csv,.tsv,.txt"
+        accept=".pdf,.xlsx,.xls,.csv,.tsv,.txt,image/*"
         aria-label="Elegir archivos"
         className="sr-only"
         tabIndex={-1}
@@ -107,11 +116,11 @@ export function ImportClient() {
         >
           <FileUp className="h-8 w-8 text-slate-400" />
           <p className="mt-3 text-sm font-semibold text-slate-800">
-            PDF, Excel (.xlsx) o CSV
+            PDF, Excel (.xlsx), CSV o foto
           </p>
           <p className="mt-1 max-w-md text-sm text-slate-500">
-            Se abre en tu dispositivo. Solo se guardan los movimientos que
-            confirmes, nunca el archivo ni su contraseña.
+            De extractos y listas solo se guardan los movimientos que confirmes.
+            Las facturas sí se guardan, como soporte del pago.
           </p>
           <button
             onClick={() => input.current?.click()}
@@ -169,6 +178,34 @@ export function ImportClient() {
             <div className="mt-4 h-32 rounded-xl bg-slate-100 animate-pulse" />
           )}
           {content && (
+            <div className="mt-4 flex gap-2">
+              {content.type !== "image" &&
+                (
+                  [
+                    [false, "Movimientos"],
+                    [true, "Factura o recibo"],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={label}
+                    onClick={() => setIsReceipt(value)}
+                    aria-pressed={isReceipt === value}
+                    className={`rounded-xl px-4 py-2 text-sm font-semibold ${isReceipt === value ? "text-white" : "bg-white text-slate-600"}`}
+                    style={
+                      isReceipt === value
+                        ? { backgroundColor: colorTheme }
+                        : undefined
+                    }
+                  >
+                    {label}
+                  </button>
+                ))}
+            </div>
+          )}
+          {content && isReceipt && (
+            <ReceiptForm file={file} content={content} onSaved={next} />
+          )}
+          {content && !isReceipt && (
             <FilePreview
               file={file}
               content={content}
@@ -186,6 +223,7 @@ export function ImportClient() {
         </section>
       )}
 
+      <ReceiptList />
       <ImportHistory />
     </motion.div>
   );

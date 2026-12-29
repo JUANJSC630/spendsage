@@ -90,7 +90,7 @@ TEST_DATABASE=1 DATABASE_URL=postgresql://... yarn test
 
 En **Archivos** (`/import`) se suben PDF, `.xlsx`, CSV o los `.xls` de banco que en realidad son texto o HTML.
 
-1. El navegador abre el archivo (`lib/imports/read-file.ts`). Ni el archivo ni la contraseña del PDF llegan al servidor.
+1. El navegador abre el archivo (`lib/imports/read-file.ts`). La contraseña de un PDF nunca llega al servidor. De extractos y listas tampoco llega el archivo; las facturas sí se guardan.
 2. `lib/imports/rows.ts` detecta columnas, fechas y valores. Si el extracto trae saldos, comprueba que cada valor cuadre.
 3. La persona revisa, excluye filas o cambia el sentido, y guarda. `POST /api/imports` recibe hasta 200 filas por vez.
 4. La conciliación une cada fila con lo que ya llegó por correo o en otro archivo: mismo banco, sentido y valor, a 3 días o menos.
@@ -103,4 +103,10 @@ Reglas:
 - **Quitar un archivo** borra lo que agregó. Lo escrito a mano y lo del correo se conserva.
 - **Leer con IA** es opcional: envía el texto a Claude con los números largos tapados y descarta los valores que no estén en el archivo.
 
-No se leen fotos, PDF escaneados ni Excel con contraseña.
+No se leen extractos en foto, PDF escaneados ni Excel con contraseña.
+
+### Todo se complementa
+
+- **Mi lista y el banco:** al coincidir queda una transacción con el valor y la fecha del banco, y el nombre y la categoría de la lista (`absorb` en `lib/ingest/store.ts`). No importa cuál llegó primero.
+- **Parecidos:** si el valor o la fecha no son exactos, **Movimientos** pregunta "¿Es el mismo?" (`lib/ingest/similar.ts`). Nunca se unen solos, y un "no" se recuerda. También sirve para lo escrito a mano.
+- **Facturas y recibos:** PDF o foto, hasta 4 MB cada uno y 150 MB por persona, guardados en la tabla `Receipt`. El enlace con el pago se calcula al leer (`lib/receipts/match.ts`): solo es automático si hay un único pago con el mismo valor a 3 días o menos. Si hay duda, la persona elige.

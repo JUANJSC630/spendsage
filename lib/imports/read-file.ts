@@ -1,12 +1,14 @@
 import { linesFromItems, parseCsv, type TextItem } from "./rows";
 
 /**
- * Lee el archivo en el dispositivo. Ni el archivo ni su contraseña se envían
- * al servidor.
+ * Lee el archivo en el dispositivo, sin enviarlo. La contraseña de un PDF
+ * nunca sale de aquí.
  */
 export type FileContent =
   | { type: "tables"; sheets: { name: string; table: string[][] }[] }
-  | { type: "lines"; lines: string[] };
+  | { type: "lines"; lines: string[] }
+  /** Foto de una factura, reducida para guardarla. */
+  | { type: "image"; jpeg: Blob };
 
 export class FileError extends Error {}
 /** El PDF pide contraseña, o la que se escribió no abre. */
@@ -49,9 +51,7 @@ export async function readFile(
       "Es un Excel antiguo o con contraseña. Ábrelo, guárdalo como .xlsx sin contraseña y súbelo de nuevo.",
     );
   if (/^(\xff\xd8|\x89PNG)/.test(head) || file.type.startsWith("image/"))
-    throw new FileError(
-      "Las fotos no se pueden leer todavía. Sube el PDF, el Excel o el CSV.",
-    );
+    return readImage(file);
   return readText(decode(bytes));
 }
 
@@ -84,6 +84,31 @@ function readText(text: string): FileContent {
     type: "tables",
     sheets: [{ name: "Archivo", table: parseCsv(text) }],
   };
+}
+
+async function readImage(file: File): Promise<FileContent> {
+  try {
+    const image = await createImageBitmap(file, {
+      imageOrientation: "from-image",
+    });
+    const scale = Math.min(1, 1600 / Math.max(image.width, image.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(image.width * scale);
+    canvas.height = Math.round(image.height * scale);
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("canvas");
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    // Volver a dibujarla también quita la ubicación que guardan los celulares
+    const jpeg = await new Promise<Blob | null>((done) =>
+      canvas.toBlob(done, "image/jpeg", 0.8),
+    );
+    if (!jpeg) throw new Error("jpeg");
+    return { type: "image", jpeg };
+  } catch {
+    throw new FileError("No se pudo abrir la foto. Prueba con JPG o PNG.");
+  }
 }
 
 async function readXlsx(file: File): Promise<FileContent> {
@@ -144,7 +169,7 @@ async function readPdf(
     }
     if (lines.join("").length < 40)
       throw new FileError(
-        "Este PDF es una imagen escaneada, no tiene texto. Descarga el extracto digital desde tu banco.",
+        "Este PDF es una imagen escaneada, no tiene texto. Si es un extracto, descarga el digital desde tu banco. Si es una factura, sube una foto.",
       );
     return { type: "lines", lines };
   } catch (e) {

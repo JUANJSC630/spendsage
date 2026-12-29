@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { motion } from "framer-motion";
-import { Landmark } from "lucide-react";
+import { Landmark, Paperclip } from "lucide-react";
 import toast from "react-hot-toast";
 import {
   useMovements,
@@ -23,6 +23,8 @@ import { bogotaMonth } from "@/lib/period";
 import { useSyncColorTheme } from "@/hooks/useColorThemeStore";
 import { formatCop } from "@/lib/format";
 import { bankName } from "@/lib/imports/banks";
+import { useReceipts, type Receipt } from "@/hooks/use-receipts";
+import { SimilarCard } from "./SimilarCard";
 import { ConnectionCard } from "./ConnectionCard";
 
 const PAGE = 30;
@@ -48,6 +50,7 @@ export function MovementsClient() {
   const { data, isLoading, isError } = useMovements();
   const { data: categories = [] } = useTransactionCategories();
   const { data: recurring = [] } = useRecurringTransactions();
+  const { data: receipts = [] } = useReceipts();
   const [tab, setTab] = useState<"pending" | "done">("pending");
   const [visible, setVisible] = useState(PAGE);
 
@@ -73,6 +76,8 @@ export function MovementsClient() {
         connections={data?.connections ?? []}
         loading={isLoading}
       />
+
+      <SimilarCard pairs={data?.similar ?? []} />
 
       <section className="mt-5 rounded-2xl bg-slate-50 p-4 sm:p-6">
         <div className="flex gap-2 mb-4">
@@ -121,6 +126,7 @@ export function MovementsClient() {
                 <MovementRow
                   key={m.id}
                   movement={m}
+                  receipts={receipts.filter((r) => r.link?.id === m.id)}
                   categories={categories}
                   recurring={recurring}
                 />
@@ -143,10 +149,12 @@ export function MovementsClient() {
 
 function MovementRow({
   movement: m,
+  receipts,
   categories,
   recurring,
 }: {
   movement: Movement;
+  receipts: Receipt[];
   recurring: RecurringTransaction[];
   categories: TransactionCategory[];
 }) {
@@ -195,13 +203,26 @@ function MovementRow({
     <li className="rounded-xl bg-white px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
       <div className="min-w-0 flex-1 basis-40">
         <p className="truncate text-sm font-medium text-slate-800">
-          {m.merchant || m.kind}
+          {m.note || m.merchant || m.kind}
         </p>
         <p className="truncate text-xs text-slate-500">
           {(m.fromFile ? dayFormat : dateFormat).format(new Date(m.occurredAt))}
           , {m.source === "pse" ? "PSE" : bankName(m.source)}
-          {m.merchant && `, ${m.kind}`}
+          {m.note && m.merchant ? `, ${m.merchant}` : ""}
+          {(m.note || m.merchant) && `, ${m.kind}`}
         </p>
+        {receipts.map((r) => (
+          <a
+            key={r.id}
+            href={`/api/receipts/${r.id}`}
+            target="_blank"
+            rel="noreferrer"
+            className="mt-1 flex items-center gap-1 text-xs font-semibold text-slate-600 underline"
+          >
+            <Paperclip className="h-3 w-3 shrink-0" />
+            <span className="truncate">Soporte: {r.store}</span>
+          </a>
+        ))}
       </div>
       <span
         className={`text-sm font-bold tabular-nums ${incoming ? "text-emerald-700" : "text-slate-700"}`}
