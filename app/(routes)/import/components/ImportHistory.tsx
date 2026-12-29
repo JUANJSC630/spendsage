@@ -80,7 +80,7 @@ function HistoryRow({ file }: { file: FileImport }) {
         onClick={() => {
           if (
             window.confirm(
-              `¿Quitar ${file.name}? Se borran los movimientos que agregó. Lo que escribiste a mano y lo de tu correo se conserva.`,
+              `¿Quitar ${file.name}? Se borran los movimientos que agregó. Lo que escribiste a mano y lo de tu correo se conserva, con los nombres que ya le puso tu lista.`,
             )
           )
             undo(file.id, {

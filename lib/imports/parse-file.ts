@@ -24,7 +24,9 @@ export interface ParseChoices {
 const contentLines = (content: FileContent) =>
   content.type === "lines"
     ? content.lines
-    : content.sheets.flatMap((s) => s.table.map((r) => r.join(" ")));
+    : content.type === "image"
+      ? []
+      : content.sheets.flatMap((s) => s.table.map((r) => r.join(" ")));
 
 /** Qué parece ser el archivo, para proponerlo. La persona lo puede cambiar. */
 export function guessFile(content: FileContent, name: string) {
@@ -35,8 +37,11 @@ export function guessFile(content: FileContent, name: string) {
       text,
     );
   const statement = /extracto|saldo|estado de cuenta|movimientos/i.test(text);
+  const receipt =
+    /factura|recibo|comprobante|tiquete/i.test(text) &&
+    !/extracto|estado de cuenta/i.test(text);
   const kind: FileKind = card ? "card" : bank || statement ? "bank" : "list";
-  return { bank: bank ?? "", kind };
+  return { bank: bank ?? "", kind, receipt };
 }
 
 /** Une todas las hojas reconocidas, o usa solo la que eligió la persona. */
@@ -47,7 +52,7 @@ export function parseFile(
   const lines = contentLines(content);
   const period = statementPeriod(lines.join("\n"));
   const card = choices.kind === "card";
-  if (content.type === "lines")
+  if (content.type !== "tables")
     return {
       ...rowsFromLines(lines, {
         ...period,

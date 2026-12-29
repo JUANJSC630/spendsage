@@ -179,6 +179,8 @@ export const reviewSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("recurring"), recurringId: text(60) }),
   z.object({ action: z.literal("transfer") }),
   z.object({ action: z.literal("ignore") }),
+  z.object({ action: z.literal("same"), otherId: text(60) }),
+  z.object({ action: z.literal("different"), otherId: text(60) }),
 ]);
 
 export const importSchema = z.object({
@@ -208,3 +210,26 @@ export const extractSchema = z.object({
   text: z.string().trim().min(1).max(14_000),
   card: z.boolean().default(false),
 });
+
+export const receiptSchema = z.object({
+  store: text(120),
+  amount: z.coerce.number().positive().max(100_000_000_000),
+  day: z.string().regex(/^20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/),
+});
+
+export const receiptLinkSchema = z.object({
+  /** null: no es de ese pago. */
+  target: z
+    .object({ type: z.enum(["movement", "transaction"]), id: text(60) })
+    .nullable(),
+});
+
+export const receiptReadSchema = z.union([
+  z.object({ text: z.string().trim().min(1).max(14_000) }),
+  z.object({
+    image: z
+      .string()
+      .max(4_000_000)
+      .regex(/^[A-Za-z0-9+/]+=*$/),
+  }),
+]);

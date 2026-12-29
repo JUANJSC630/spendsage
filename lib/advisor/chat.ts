@@ -1,5 +1,6 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { anthropic } from "@/lib/claude";
+import { listReceipts } from "@/lib/receipts/store";
 import { db } from "@/lib/db";
 import { bogotaDay, monthRange, parseMonthKey } from "@/lib/period";
 import type { AdvisorData } from "./load";
@@ -67,6 +68,7 @@ const TOOLS: Anthropic.Tool[] = [
             "cobros_en_dolares",
             "reglas_de_comercios",
             "movimientos_del_banco",
+            "facturas",
             "cuentas",
           ],
         },
@@ -303,7 +305,15 @@ export async function readSection(userId: string, input: unknown) {
         valor: Number(m.amount),
         tipo: m.kind,
         comercio: m.merchant,
+        nombre_propio: m.note,
         estado: m.status,
+      }));
+    case "facturas":
+      return (await listReceipts(userId)).map((r) => ({
+        comercio: r.store,
+        valor: r.amount,
+        fecha: day(r.paidAt),
+        pago: r.link?.description ?? "sin pago encontrado",
       }));
     case "cuentas":
       return db.bankAccount.findMany({

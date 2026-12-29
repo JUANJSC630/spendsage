@@ -18,6 +18,8 @@ export interface MovementRow {
   fileId?: string | null;
   fileKind?: string | null;
   category?: string | null;
+  /** Nombre que la persona le dio en su lista. */
+  note?: string | null;
   /** Está unido a una transacción escrita a mano. */
   typed?: boolean;
 }
@@ -69,8 +71,13 @@ export type Decision =
   | { type: "manual"; movementId: string; transactionId: string }
   | { type: "import"; movementId: string; category: string };
 
+/** El nombre del banco o, si no dice a quién se pagó, el que puso la persona. */
+export const movementName = (m: { merchant: string; note?: string | null }) =>
+  isGenericMerchant(m.merchant) && m.note ? m.note : m.merchant;
+
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
+const isList = (m: { fileKind?: string | null }) => m.fileKind === "list";
 const gap = (a: Date, b: Date) => Math.abs(a.getTime() - b.getTime());
 const sameAmount = (a: number, b: number) => Math.abs(a - b) < 0.01;
 
@@ -96,9 +103,16 @@ export function matchesText(merchant: string, matchText: string | null) {
  */
 export function planReconciliation(input: ReconcileInput): Decision[] {
   const decisions: Decision[] = [];
-  const movements = [...input.movements].sort(
-    (a, b) => a.occurredAt.getTime() - b.occurredAt.getTime(),
-  );
+  const movements = input.movements
+    .map((m) => ({ ...m }))
+    .sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());
+  /** Lo que se sabe del que se descarta pasa al que se queda. */
+  const inherit = (keep: MovementRow, from: MovementRow) => {
+    keep.note = isList(from) ? from.merchant : (keep.note ?? from.note);
+    keep.category = isList(from)
+      ? (from.category ?? keep.category)
+      : (keep.category ?? from.category);
+  };
   const paired = new Set(
     movements.flatMap((m) => (m.pairId ? [m.id, m.pairId] : [])),
   );
@@ -141,9 +155,12 @@ export function planReconciliation(input: ReconcileInput): Decision[] {
       m.status === "duplicate" && m.pairId ? [`${m.pairId}|${m.source}`] : [],
     ),
   );
-  const isList = (m: MovementRow) => m.fileKind === "list";
-  for (const row of movements) {
-    if (!row.fileId || row.status === "duplicate") continue;
+  // Las listas van al final: primero queda un solo aviso por cada pago del banco
+  const files = movements.filter((m) => m.fileId && m.status !== "duplicate");
+  for (const row of [
+    ...files.filter((m) => !isList(m)),
+    ...files.filter(isList),
+  ]) {
     const options = movements
       .filter(
         (m) =>
@@ -154,8 +171,9 @@ export function planReconciliation(input: ReconcileInput): Decision[] {
           !decisions.some((d) => d.movementId === m.id) &&
           sameAmount(m.amount, row.amount) &&
           gap(m.occurredAt, row.occurredAt) <= 3.5 * DAY &&
+          // El banco manda sobre la lista, así que la lista es la que busca
+          (isList(row) || !isList(m)) &&
           (isList(row) ||
-            isList(m) ||
             m.source === row.source ||
             // PSE avisa pagos que salen de cualquier cuenta, no de una tarjeta
             (m.source === "pse" &&
@@ -176,6 +194,16 @@ export function planReconciliation(input: ReconcileInput): Decision[] {
       covered.add(`${twin.id}|${row.source}`);
       done.add(row.id);
       paired.add(row.id);
+      inherit(twin, row);
+    } else if (isList(row)) {
+      // La lista ya estaba registrada: su transacción pasa al aviso del banco
+      const twin = options.find((m) => open(m) && !isList(m));
+      if (!twin || covered.has(`${twin.id}|${row.source}`)) continue;
+      decisions.push({ type: "copy", movementId: row.id, withId: twin.id });
+      copies.add(twin.id);
+      covered.add(`${twin.id}|${row.source}`);
+      paired.add(row.id);
+      done.add(twin.id);
     } else {
       // El archivo llegó primero: el aviso del correo no se suma
       for (const twin of options) {
@@ -185,6 +213,7 @@ export function planReconciliation(input: ReconcileInput): Decision[] {
         covered.add(`${row.id}|${twin.source}`);
         done.add(twin.id);
         paired.add(twin.id);
+        inherit(row, twin);
       }
     }
   }
@@ -254,6 +283,7 @@ export function planReconciliation(input: ReconcileInput): Decision[] {
     });
     paired.add(pse.id).add(twin.id);
     done.add(drop.id);
+    inherit(keep, drop);
   }
 
   // 2. Plata entre cuentas propias: no es ingreso ni gasto
@@ -327,7 +357,7 @@ export function planReconciliation(input: ReconcileInput): Decision[] {
         (r) =>
           isRecurringInMonth(r, month) &&
           !settled.has(`${r.id}:${month}`) &&
-          matchesText(m.merchant, r.matchText) &&
+          matchesText(`${m.merchant} ${m.note ?? ""}`, r.matchText) &&
           m.amount >= r.amount / 2 &&
           m.amount <= r.amount * 2,
       );
@@ -403,11 +433,12 @@ export function planReconciliation(input: ReconcileInput): Decision[] {
       continue;
     }
     if (!incoming) {
-      const known = knownCategory(m.merchant, m.kind);
+      const name = movementName(m);
+      const known = knownCategory(name, m.kind);
       const category =
-        (isGenericMerchant(m.merchant)
+        (isGenericMerchant(name)
           ? undefined
-          : input.rules.get(normalizeText(m.merchant))) ??
+          : input.rules.get(normalizeText(name))) ??
         (known && input.categories.has(known) ? known : undefined);
       if (category)
         decisions.push({ type: "import", movementId: m.id, category });

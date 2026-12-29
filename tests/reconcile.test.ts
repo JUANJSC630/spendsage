@@ -294,4 +294,41 @@ describe("archivos y correos se complementan", () => {
     ]);
     expect(plan([row("a", { category: "otra" })])).toEqual([]);
   });
+  it("la lista le da nombre y categoría al banco", () => {
+    const mine = {
+      fileKind: "list",
+      source: "lista",
+      merchant: "Arriendo",
+      category: "servicios_publicos",
+    };
+    const nameless = { merchant: "App Davivienda", kind: "Descuento" };
+    expect(plan([move("bank", nameless), row("mine", mine)])).toEqual([
+      { type: "copy", movementId: "mine", withId: "bank" },
+      { type: "import", movementId: "bank", category: "servicios_publicos" },
+    ]);
+    // La lista llegó antes: el banco la reemplaza
+    expect(
+      plan([
+        move("bank", nameless),
+        row("mine", { ...mine, status: "imported" }),
+      ]),
+    ).toEqual([{ type: "copy", movementId: "mine", withId: "bank" }]);
+  });
+  it("el nombre de la lista sirve para reconocer un recurrente", () =>
+    expect(
+      plan(
+        [
+          move("bank", { merchant: "App Davivienda" }),
+          row("mine", {
+            fileKind: "list",
+            source: "lista",
+            merchant: "Tienda",
+          }),
+        ],
+        { recurring: [recurring] },
+      ),
+    ).toMatchObject([
+      { type: "copy" },
+      { type: "recurring", movementId: "bank" },
+    ]));
 });

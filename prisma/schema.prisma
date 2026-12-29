@@ -173,6 +173,8 @@ model ImportedMovement {
   fileId        String? // archivo del que salió, si no vino del correo
   fileKind      String? // bank | card | list
   category      String? // categoría que traía el archivo
+  note          String? // nombre que le dio la persona en su lista
+  notSame       String[] @default([]) // parecidos que la persona descartó
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
@@ -315,4 +317,24 @@ model FileImport {
   createdAt DateTime @default(now())
 
   @@index([userId])
+}
+
+/// Factura o recibo. El enlace con su pago se calcula al leer, salvo que la persona elija uno
+model Receipt {
+  id            String   @id @default(uuid())
+  userId        String
+  name          String
+  hash          String
+  mime          String
+  size          Int
+  data          Bytes
+  store         String
+  amount        Decimal  @db.Decimal(14, 2)
+  paidAt        DateTime
+  movementId    String? // elegido por la persona
+  transactionId String? // elegido por la persona, si no tiene movimiento
+  unlinked      Boolean  @default(false) // la persona dijo que no era de ese pago
+  createdAt     DateTime @default(now())
+
+  @@unique([userId, hash])
 }

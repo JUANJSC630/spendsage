@@ -92,6 +92,7 @@ describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
     await db.recurringTransaction.deleteMany();
     await db.importedMovement.deleteMany();
     await db.fileImport.deleteMany();
+    await db.receipt.deleteMany();
     await db.merchantRule.deleteMany();
     await db.usdEvent.deleteMany();
     await db.ingestToken.deleteMany();
@@ -1122,6 +1123,170 @@ describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
       expect(await db.importedMovement.count()).toBe(1);
       as(null);
       expect((await upload([row()])).status).toBe(401);
+    });
+
+    const list = { kind: "list", bank: "lista", name: "gastos.xlsx" };
+    const review = async (id: string, body: unknown) => {
+      const { PATCH } = await import("@/app/api/movements/[movementId]/route");
+      return PATCH(request(body), { params: { movementId: id } });
+    };
+    const movements = async () => {
+      const { GET } = await import("@/app/api/movements/route");
+      return (await GET()).json();
+    };
+    const today = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+
+    it.each(["antes", "después"])(
+      "la lista subida %s del banco da el nombre y queda una transacción",
+      async (when) => {
+        as(ANA);
+        const own = [row({ description: "Arriendo", category: "Mercado" })];
+        const bank = [row({ description: "Descuento Transferencia" })];
+        if (when === "antes") {
+          await upload(own, list);
+          await upload(bank);
+        } else {
+          await upload(bank);
+          await upload(own, list);
+        }
+        expect(await db.transactions.findMany()).toMatchObject([
+          {
+            description: "Arriendo",
+            category: "mercado_alimentacion",
+            amount: "97000",
+            verified: true,
+          },
+        ]);
+        // Al quitar el extracto, la lista vuelve a contar
+        const file = await db.fileImport.findFirst({ where: { kind: "bank" } });
+        await undo(file?.id ?? "");
+        expect(await db.transactions.findMany()).toMatchObject([
+          { description: "Arriendo", verified: false },
+        ]);
+      },
+    );
+
+    it("propone el parecido y al unirlo queda el valor del banco", async () => {
+      as(ANA);
+      await upload([
+        row({ day: today, amount: 50350, description: "COMERCIO X" }),
+      ]);
+      await upload(
+        [
+          row({
+            day: today,
+            amount: 50000,
+            description: "Almuerzo",
+            category: "Mercado",
+          }),
+        ],
+        list,
+      );
+      const { similar } = await movements();
+      expect(similar).toMatchObject([
+        { bank: { amount: 50350 }, own: { amount: 50000 } },
+      ]);
+      const answer = { action: "same", otherId: similar[0].own.id };
+      as(LUIS);
+      expect((await review(similar[0].bank.id, answer)).status).toBe(404);
+      as(ANA);
+      expect((await review(similar[0].bank.id, answer)).status).toBe(200);
+      expect(await db.transactions.findMany()).toMatchObject([
+        { description: "Almuerzo", amount: "50350", verified: true },
+      ]);
+      expect((await movements()).similar).toEqual([]);
+    });
+
+    it("une lo escrito a mano y recuerda lo descartado", async () => {
+      as(ANA);
+      await db.transactions.create({
+        data: {
+          userId: ANA,
+          category: "mercado_alimentacion",
+          description: "Taxi a mano",
+          amount: "20000",
+          date: new Date(`${today}T17:00:00Z`),
+        },
+      });
+      await upload([
+        row({
+          day: today,
+          amount: 20500,
+          description: "MOVILIDAD",
+          category: "Internet",
+        }),
+      ]);
+      expect(await db.transactions.count()).toBe(2);
+      const pair = (await movements()).similar[0];
+      await review(pair.bank.id, { action: "different", otherId: pair.own.id });
+      expect((await movements()).similar).toEqual([]);
+      expect(await db.transactions.count()).toBe(2);
+      await review(pair.bank.id, { action: "same", otherId: pair.own.id });
+      expect(await db.transactions.findMany()).toMatchObject([
+        {
+          description: "Taxi a mano",
+          category: "mercado_alimentacion",
+          amount: "20500",
+          verified: true,
+        },
+      ]);
+    });
+
+    it("la factura se enlaza con su pago, aunque llegue después", async () => {
+      const { GET, POST } = await import("@/app/api/receipts/route");
+      const one = await import("@/app/api/receipts/[receiptId]/route");
+      const save = (content: string, amount = "97000") => {
+        const form = new FormData();
+        form.set("file", new Blob([content]));
+        form.set("name", "factura ñ.pdf");
+        form.set("store", "Tienda");
+        form.set("amount", amount);
+        form.set("day", "2026-10-15");
+        return POST(
+          new Request("http://test.local/api", { method: "POST", body: form }),
+        );
+      };
+      const all = async () => (await GET()).json();
+
+      as(ANA);
+      const saved = await (await save("%PDF-1.4 ejemplo")).json();
+      expect(saved.link).toBeNull();
+      expect((await save("%PDF-1.4 ejemplo")).status).toBe(409);
+      expect((await save("<script>")).status).toBe(415);
+      expect((await save("%PDF-1.4 otro", "-5")).status).toBe(400);
+
+      // Primero se enlaza con la lista y después sigue al banco
+      await upload([row({ description: "Arriendo" })], list);
+      const mine = (await all())[0].link;
+      expect(mine).toMatchObject({ description: "Arriendo", amount: 97000 });
+      const params = { params: { receiptId: saved.id as string } };
+      await one.PATCH(
+        request({ target: { type: "movement", id: mine.id } }),
+        params,
+      );
+      await upload([row({ description: "Descuento Transferencia" })]);
+      const bank = (await all())[0].link;
+      expect(bank).toMatchObject({ type: "movement", description: "Arriendo" });
+      expect(bank.id).not.toBe(mine.id);
+
+      const file = await one.GET(request(), params);
+      expect(file.headers.get("content-type")).toBe("application/pdf");
+      expect(await file.text()).toBe("%PDF-1.4 ejemplo");
+
+      await one.PATCH(request({ target: null }), params);
+      expect((await all())[0]).toMatchObject({ link: null, options: [{}] });
+
+      as(LUIS);
+      expect(await all()).toEqual([]);
+      for (const res of [
+        await one.GET(request(), params),
+        await one.PATCH(request({ target: null }), params),
+        await one.DELETE(request(), params),
+      ])
+        expect(res.status).toBe(404);
+      as(ANA);
+      expect((await one.DELETE(request(), params)).status).toBe(204);
+      expect(await db.receipt.count()).toBe(0);
     });
   });
 });
