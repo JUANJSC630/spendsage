@@ -28,6 +28,7 @@ interface MovementsResponse {
 
 export type ReviewInput =
   | { action: "classify"; category: string }
+  | { action: "recurring"; recurringId: string }
   | { action: "transfer" }
   | { action: "ignore" };
 

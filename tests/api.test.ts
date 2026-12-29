@@ -387,6 +387,40 @@ describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
       ]);
     });
 
+    it("un movimiento sin nombre se une a su recurrente sin duplicar", async () => {
+      const { PATCH } = await import("@/app/api/movements/[movementId]/route");
+      const { POST: apply } =
+        await import("@/app/api/recurring-transactions/apply/route");
+      const rent = await db.recurringTransaction.create({
+        data: { userId: ANA, ...recurringItem() } as never,
+      });
+      as(ANA);
+      await apply(request({ month: 10, year: 2026 }));
+      const token = await connect(ANA);
+      await send(token, [
+        davivienda("d", {
+          amount: "95,000",
+          kind: "Descuento Transferencia",
+          place: "App Davivienda",
+        }),
+      ]);
+      const [m] = await db.importedMovement.findMany();
+      const ctx = { params: { movementId: m.id } };
+      const body = { action: "recurring", recurringId: rent.id };
+      as(ANA);
+      // Primero lo clasifica mal y después lo corrige
+      await PATCH(
+        request({ action: "classify", category: "mercado_alimentacion" }),
+        ctx,
+      );
+      expect((await PATCH(request(body), ctx)).status).toBe(200);
+      expect(await db.transactions.findMany()).toMatchObject([
+        { description: "Internet ejemplo", amount: "95000", verified: true },
+      ]);
+      as(LUIS);
+      expect((await PATCH(request(body), ctx)).status).toBe(404);
+    });
+
     it("verifica una transacción escrita a mano y no la borra al corregir", async () => {
       const { PATCH } = await import("@/app/api/movements/[movementId]/route");
       await db.transactions.create({

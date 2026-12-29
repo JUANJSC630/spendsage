@@ -155,6 +155,7 @@ export const reviewSchema = z.discriminatedUnion("action", [
     category: text(80),
     remember: z.boolean().default(true),
   }),
+  z.object({ action: z.literal("recurring"), recurringId: text(60) }),
   z.object({ action: z.literal("transfer") }),
   z.object({ action: z.literal("ignore") }),
 ]);

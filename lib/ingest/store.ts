@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { recurringExternalId } from "@/lib/recurring";
-import { parseMonthKey, monthRange } from "@/lib/period";
+import { bogotaMonth, monthRange, parseMonthKey } from "@/lib/period";
 import {
   normalizeText,
   parseEmail,
@@ -244,8 +244,27 @@ async function confirmRecurring(
   return transaction.id;
 }
 
+/** Deshace el vínculo con el banco. Solo borra lo que creó la importación. */
+async function unlink(
+  tx: Client,
+  linked: { id: string; externalId: string | null },
+  movementId: string,
+) {
+  if (linked.externalId === movementExternalId(movementId))
+    await tx.transactions.delete({ where: { id: linked.id } });
+  else
+    await tx.transactions.update({
+      where: { id: linked.id },
+      data: {
+        verified: false,
+        ...(linked.externalId?.startsWith("man:") ? { externalId: null } : {}),
+      },
+    });
+}
+
 export type Review =
   | { action: "classify"; category: string; remember: boolean }
+  | { action: "recurring"; recurringId: string }
   | { action: "transfer" }
   | { action: "ignore" };
 
@@ -294,19 +313,20 @@ export async function reviewMovement(
           data: { status: "imported", transactionId: transaction.id },
         });
         await reconcile(tx, userId);
+      } else if (review.action === "recurring") {
+        const item = await tx.recurringTransaction.findFirst({
+          where: { id: review.recurringId, userId },
+        });
+        if (!item) return null;
+        if (linked) await unlink(tx, linked, movement.id);
+        const month = bogotaMonth(movement.occurredAt);
+        const id = await confirmRecurring(tx, userId, item, month, movement);
+        await tx.importedMovement.update({
+          where: { id: movement.id },
+          data: { status: "imported", transactionId: id },
+        });
       } else {
-        if (linked?.externalId === movementExternalId(movement.id))
-          await tx.transactions.delete({ where: { id: linked.id } });
-        else if (linked?.externalId?.startsWith("man:"))
-          await tx.transactions.update({
-            where: { id: linked.id },
-            data: { verified: false, externalId: null },
-          });
-        else if (linked)
-          await tx.transactions.update({
-            where: { id: linked.id },
-            data: { verified: false },
-          });
+        if (linked) await unlink(tx, linked, movement.id);
         await tx.importedMovement.update({
           where: { id: movement.id },
           data: {

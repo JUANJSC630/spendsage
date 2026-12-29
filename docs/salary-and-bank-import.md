@@ -29,7 +29,7 @@ En este orden, dentro de una transacción con bloqueo por usuario:
 5. **Sueldo.** Un depósito ACH igual a un retiro de PayPal de los 5 días anteriores es ingreso.
 6. **Comercios conocidos.** Usan la categoría elegida antes.
 
-Lo demás queda **por revisar**. Repetir un envío no duplica: cada movimiento, recurrente y mes tiene una clave única.
+Lo demás queda **por revisar**. Ahí también se puede indicar que un pago corresponde a un recurrente, útil para transferencias sin nombre como un arriendo. Repetir un envío no duplica: cada movimiento, recurrente y mes tiene una clave única.
 
 ## Privacidad
 

@@ -14,6 +14,12 @@ import {
   useTransactionCategories,
   type TransactionCategory,
 } from "@/hooks/use-transactions";
+import {
+  isActiveIn,
+  useRecurringTransactions,
+  type RecurringTransaction,
+} from "@/hooks/use-recurring-transactions";
+import { bogotaMonth } from "@/lib/period";
 import { useSyncColorTheme } from "@/hooks/useColorThemeStore";
 import { formatCop } from "@/lib/format";
 import { ConnectionCard } from "./ConnectionCard";
@@ -38,6 +44,7 @@ export function MovementsClient() {
   const { colorTheme } = useSyncColorTheme();
   const { data, isLoading, isError } = useMovements();
   const { data: categories = [] } = useTransactionCategories();
+  const { data: recurring = [] } = useRecurringTransactions();
   const [tab, setTab] = useState<"pending" | "done">("pending");
   const [visible, setVisible] = useState(PAGE);
 
@@ -108,7 +115,12 @@ export function MovementsClient() {
           <>
             <ul className="space-y-2">
               {rows.slice(0, visible).map((m) => (
-                <MovementRow key={m.id} movement={m} categories={categories} />
+                <MovementRow
+                  key={m.id}
+                  movement={m}
+                  categories={categories}
+                  recurring={recurring}
+                />
               ))}
             </ul>
             {rows.length > visible && (
@@ -129,14 +141,23 @@ export function MovementsClient() {
 function MovementRow({
   movement: m,
   categories,
+  recurring,
 }: {
   movement: Movement;
+  recurring: RecurringTransaction[];
   categories: TransactionCategory[];
 }) {
   const { mutate: review, isPending } = useReviewMovement();
   const incoming = m.direction === "in";
   const options = categories.filter(
     (c) => (c.type === "income") === incoming || c.slug === m.category,
+  );
+  const month = bogotaMonth(new Date(m.occurredAt));
+  const fixed = recurring.filter(
+    (r) =>
+      isActiveIn(r, month) &&
+      incoming ===
+        (categories.find((c) => c.slug === r.category)?.type === "income"),
   );
   const value =
     m.status === "imported"
@@ -146,8 +167,9 @@ function MovementRow({
         : `:${m.status}`;
 
   const onChange = (choice: string) => {
-    const input: ReviewInput =
-      choice === ":transfer"
+    const input: ReviewInput = choice.startsWith("rec:")
+      ? { action: "recurring", recurringId: choice.slice(4) }
+      : choice === ":transfer"
         ? { action: "transfer" }
         : choice === ":ignored"
           ? { action: "ignore" }
@@ -201,6 +223,15 @@ function MovementRow({
             </option>
           ))}
         </optgroup>
+        {fixed.length > 0 && (
+          <optgroup label="Es el pago de un recurrente">
+            {fixed.map((r) => (
+              <option key={r.id} value={`rec:${r.id}`}>
+                {r.description}
+              </option>
+            ))}
+          </optgroup>
+        )}
         <optgroup label="No registrar">
           <option value=":transfer">Entre mis cuentas</option>
           <option value=":ignored">Ignorar</option>
