@@ -36,8 +36,12 @@ export async function POST(req: Request) {
     });
     if (!connection) return unauthorized();
 
-    const { messages, last } = await parseBody(req, ingestSchema);
-    const result = await ingestEmails(connection.userId, messages);
+    const { messages, last, account } = await parseBody(req, ingestSchema);
+    const result = await ingestEmails(
+      connection.userId,
+      connection.id,
+      messages,
+    );
     // Una sincronización llega en varios envíos seguidos: se suman
     const sameSync =
       Date.now() - (connection.lastUsedAt?.getTime() ?? 0) < 5 * 60_000;
@@ -45,6 +49,7 @@ export async function POST(req: Request) {
       where: { tokenHash: connection.tokenHash },
       data: {
         lastUsedAt: new Date(),
+        ...(account ? { account } : {}),
         unreadable: sameSync
           ? { increment: result.unreadable }
           : result.unreadable,
@@ -53,7 +58,7 @@ export async function POST(req: Request) {
     const { origin } = new URL(req.url);
     const report = await runUserTasks(
       connection.userId,
-      last ? { lastReportAt: connection.lastReportAt, origin } : null,
+      last ? { origin } : null,
     );
     return NextResponse.json({ ...result, report });
   } catch (e) {

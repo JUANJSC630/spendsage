@@ -11,6 +11,13 @@ import {
   type ParsedMovement,
   type ParsedUsdEvent,
 } from "./parse";
+import {
+  sameDebt,
+  sameDebtPayment,
+  sameMovement,
+  sameUsdEvent,
+  withoutCopies,
+} from "./copies";
 import { planReconciliation } from "./reconcile";
 
 type Client = Prisma.TransactionClient;
@@ -29,7 +36,11 @@ export const lockUser = (tx: Client, userId: string) =>
   tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}))`;
 
 /** Lee los correos, guarda lo nuevo y concilia. Repetir el envío no duplica nada. */
-export async function ingestEmails(userId: string, messages: EmailMessage[]) {
+export async function ingestEmails(
+  userId: string,
+  connectionId: string,
+  messages: EmailMessage[],
+) {
   const movements: ParsedMovement[] = [];
   const events: ParsedUsdEvent[] = [];
   const debts: ParsedDebt[] = [];
@@ -47,20 +58,88 @@ export async function ingestEmails(userId: string, messages: EmailMessage[]) {
   return db.$transaction(
     async (tx) => {
       await lockUser(tx, userId);
+      // Mismo aviso en dos correos: se guarda solo el primero
+      const around = (dates: Date[]) => {
+        const times = dates.map((d) => d.getTime());
+        return {
+          gte: new Date(Math.min(...times) - 3_600_000),
+          lte: new Date(Math.max(...times) + 3_600_000),
+        };
+      };
+      const owned = { userId, connectionId: { not: connectionId } };
+      const newMovements =
+        movements.length === 0
+          ? []
+          : withoutCopies(
+              movements,
+              await tx.importedMovement.findMany({
+                where: {
+                  ...owned,
+                  occurredAt: around(movements.map((m) => m.occurredAt)),
+                },
+              }),
+              connectionId,
+              sameMovement,
+            );
+      const newEvents =
+        events.length === 0
+          ? []
+          : withoutCopies(
+              events,
+              await tx.usdEvent.findMany({
+                where: {
+                  ...owned,
+                  occurredAt: around(events.map((e) => e.occurredAt)),
+                },
+              }),
+              connectionId,
+              sameUsdEvent,
+            );
+      const freshDebts =
+        debts.length === 0
+          ? []
+          : withoutCopies(
+              debts,
+              await tx.debt.findMany({ where: owned }),
+              connectionId,
+              sameDebt,
+            );
+      const freshPayments =
+        payments.length === 0
+          ? []
+          : withoutCopies(
+              payments,
+              await tx.debtPayment.findMany({ where: owned }),
+              connectionId,
+              sameDebtPayment,
+            );
+
       const usd = await tx.usdEvent.createMany({
-        data: events.map(({ type: _type, ...e }) => ({ ...e, userId })),
+        data: newEvents.map(({ type: _type, ...e }) => ({
+          ...e,
+          userId,
+          connectionId,
+        })),
         skipDuplicates: true,
       });
       const created = await tx.importedMovement.createMany({
-        data: movements.map(({ type: _type, ...m }) => ({ ...m, userId })),
+        data: newMovements.map(({ type: _type, ...m }) => ({
+          ...m,
+          userId,
+          connectionId,
+        })),
         skipDuplicates: true,
       });
       const newDebts = await tx.debt.createMany({
-        data: debts.map(({ type: _type, ...d }) => ({ ...d, userId })),
+        data: freshDebts.map(({ type: _type, ...d }) => ({
+          ...d,
+          userId,
+          connectionId,
+        })),
         skipDuplicates: true,
       });
       const newPayments = await tx.debtPayment.createMany({
-        data: payments.map((p) => ({ ...p, userId })),
+        data: freshPayments.map((p) => ({ ...p, userId, connectionId })),
         skipDuplicates: true,
       });
       if (newDebts.count || newPayments.count) await settleDebts(tx, userId);

@@ -298,13 +298,73 @@ describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
 
     it("exige una clave válida y vigente", async () => {
       expect((await send("ss_falsa", [])).status).toBe(401);
-      const old = await connect(ANA);
       const token = await connect(ANA);
-      expect((await send(old, [])).status).toBe(401);
       expect((await send(token, [])).status).toBe(200);
       expect(JSON.stringify(await db.ingestToken.findMany())).not.toContain(
         token,
       );
+    });
+
+    it("varios correos funcionan a la vez y se quitan por separado", async () => {
+      const { DELETE } =
+        await import("@/app/api/ingest/token/[connectionId]/route");
+      const [home, work] = [await connect(ANA), await connect(ANA)];
+      await send(home, [nequiPay("a", "Tienda Uno", "50.000")]);
+      await send(work, [nequiPay("b", "Tienda Dos", "60.000")]);
+      expect(await db.importedMovement.count()).toBe(2);
+
+      const [first] = await db.ingestToken.findMany({
+        orderBy: { createdAt: "asc" },
+      });
+      const ctx = { params: { connectionId: first.id } };
+      as(LUIS);
+      expect((await DELETE(request(), ctx)).status).toBe(404);
+      as(ANA);
+      expect((await DELETE(request(), ctx)).status).toBe(204);
+      expect((await send(home, [])).status).toBe(401);
+      expect((await send(work, [])).status).toBe(200);
+      expect(await db.importedMovement.count()).toBe(2);
+    });
+
+    it("el mismo aviso en dos correos cuenta una vez", async () => {
+      const [home, work] = [await connect(ANA), await connect(ANA)];
+      const messages = [
+        ...mail(),
+        addiPurchase("ad"),
+        sisteCredit("si", "6500"),
+        sistePayment("sp", "6500", "100.000"),
+      ];
+      const copies = messages.map((m) => ({
+        ...m,
+        id: `copia-${m.id}`,
+        receivedAt: new Date(m.receivedAt.getTime() + 40_000),
+      }));
+      await send(home, messages);
+      const count = async () => [
+        await db.importedMovement.count(),
+        await db.usdEvent.count(),
+        await db.debt.count(),
+        await db.debtPayment.count(),
+        await db.transactions.count(),
+      ];
+      const before = await count();
+      await send(work, copies);
+      for (const m of copies) await send(work, [m]);
+      expect(await count()).toEqual(before);
+      const [credit] = await db.debt.findMany({ where: { reference: "6500" } });
+      expect(Number(credit.paidCapital)).toBe(100_000);
+    });
+
+    it("dos compras iguales en un mismo correo son dos", async () => {
+      const token = await connect(ANA);
+      const buy = (id: string) =>
+        davivienda(id, {
+          amount: "80,000",
+          kind: "Compra en Establecimiento",
+          place: "TIENDA X",
+        });
+      await send(token, [buy("1"), buy("2")]);
+      expect(await db.importedMovement.count()).toBe(2);
     });
 
     it("concilia todo una sola vez aunque el envío se repita", async () => {
@@ -529,6 +589,7 @@ describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
     it("manda un informe por semana y solo al terminar de sincronizar", async () => {
       const { POST } = await import("@/app/api/ingest/email/route");
       const token = await connect(ANA);
+      const second = await connect(ANA);
       await db.importedMovement.create({
         data: {
           userId: ANA,
@@ -541,18 +602,16 @@ describe.skipIf(!process.env.TEST_DATABASE)("API con base de datos", () => {
         },
       });
       await seed(ANA, "mercado");
-      const sync = async (last: boolean) =>
+      const sync = async (last: boolean, key = token) =>
         (
           await POST(
-            request(
-              { messages: [], last },
-              { authorization: `Bearer ${token}` },
-            ),
+            request({ messages: [], last }, { authorization: `Bearer ${key}` }),
           )
         ).json();
       expect((await sync(false)).report).toBeNull();
       expect((await sync(true)).report.subject).toContain("No se sabe");
       expect((await sync(true)).report).toBeNull();
+      expect((await sync(true, second)).report).toBeNull();
     });
 
     it("entrega los remitentes solo con la clave", async () => {

@@ -138,6 +138,8 @@ export const incomeProfileSchema = z
 export const ingestSchema = z.object({
   /** Último envío de la sincronización: ya están todos los correos. */
   last: z.boolean().default(false),
+  /** Correo donde corre el script, para mostrarlo en la lista. */
+  account: z.string().trim().toLowerCase().email().max(200).nullish(),
   messages: z
     .array(
       z.object({

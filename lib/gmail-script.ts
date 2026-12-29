@@ -52,6 +52,7 @@ function sincronizar() {
     // La primera vez trae 130 días. Después repasa 3 días por si algo falló.
     let desde = ultima ? ultima - 3 * 864e5 : Date.now() - 130 * 864e5;
     const inicio = Date.now();
+    const cuenta = Session.getEffectiveUser().getEmail() || null;
     const config = pedir("get");
     // Solo se aceptan búsquedas por remitente
     if (!/^\\{(from:[\\w.@-]+ ?)+\\}$/.test(config.query))
@@ -86,14 +87,11 @@ function sincronizar() {
       const r = pedir("post", {
         messages: correos.slice(i, i + 25),
         last: i + 25 >= total,
+        account: cuenta,
       });
       console.log(JSON.stringify({ ...r, report: undefined }));
-      if (r.report)
-        MailApp.sendEmail(
-          Session.getEffectiveUser().getEmail(),
-          r.report.subject,
-          r.report.body,
-        );
+      if (r.report && cuenta)
+        MailApp.sendEmail(cuenta, r.report.subject, r.report.body);
     }
     memoria.setProperty("busqueda", config.query);
     memoria.setProperty("ultima", String(inicio));

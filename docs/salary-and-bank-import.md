@@ -17,6 +17,14 @@
 
 Los recurrentes solo se registran solos si hay un perfil guardado en **Sueldo** con esa opción activa.
 
+## De dónde salen los correos
+
+SpendSage no entra a ningún buzón. En cada cuenta de Gmail corre un script propio de la persona, que busca solo a los remitentes de `lib/ingest/parse.ts` y envía el texto a `/api/ingest/email` con una clave distinta por cuenta. Se pueden conectar hasta 10.
+
+Si el mismo aviso llega a dos cuentas se guarda una vez (`lib/ingest/copies.ts`). Dos movimientos iguales dentro de una misma cuenta sí cuentan como dos.
+
+Un buzón que no es de Gmail puede reenviar sus avisos a un Gmail conectado, siempre que el reenvío conserve el remitente original.
+
 ## Cómo se concilia
 
 En este orden, dentro de una transacción con bloqueo por usuario:
@@ -46,7 +54,7 @@ Las deudas salen de los correos de Addi, Sistecrédito y el extracto de Nu. Sist
 - Las preguntas al asesor y un resumen de las finanzas se envían a la API de Anthropic.
 
 - No se guarda el texto de los correos, solo valor, fecha, comercio y tipo. Se quitan cédulas y cuentas.
-- De la clave de conexión solo se guarda el hash. Crear una nueva anula la anterior.
+- De cada clave de conexión solo se guarda el hash. Quitar un correo la anula.
 - Solo se aceptan los remitentes de `lib/ingest/parse.ts`.
 
 ## Límites conocidos

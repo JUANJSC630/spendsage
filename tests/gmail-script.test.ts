@@ -78,5 +78,5 @@ it("envía todos los correos por partes y el informe una vez", () => {
 
 it("sin correos nuevos también avisa que sigue vivo", () => {
   const { posts } = run(0);
-  expect(posts).toEqual([{ messages: [], last: true }]);
+  expect(posts).toEqual([{ messages: [], last: true, account: "yo@x.co" }]);
 });

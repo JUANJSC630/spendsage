@@ -25,32 +25,39 @@ export async function getAdvisorData(userId: string) {
   const first = parseMonthKey(keys[0]);
   const { start } = monthRange(first.year, first.month);
 
-  const [transactions, pending, categories, recurring, debts, token, salary] =
-    await Promise.all([
-      db.transactions.findMany({
-        where: { userId, date: { gte: start } },
-        select: { amount: true, category: true, date: true },
-      }),
-      db.importedMovement.findMany({
-        where: {
-          userId,
-          status: "pending",
-          occurredAt: { gte: start },
-        },
-      }),
-      db.category.findMany({
-        where: { OR: [{ userId }, { isDefault: true }] },
-        select: { slug: true, name: true, type: true },
-      }),
-      db.recurringTransaction.findMany({ where: { userId } }),
-      db.debt.findMany({
-        where: { userId },
-        orderBy: { purchasedAt: "desc" },
-        take: 100,
-      }),
-      db.ingestToken.findUnique({ where: { userId } }),
-      getSalaryMonth(userId, now.year, now.month),
-    ]);
+  const [
+    transactions,
+    pending,
+    categories,
+    recurring,
+    debts,
+    connected,
+    salary,
+  ] = await Promise.all([
+    db.transactions.findMany({
+      where: { userId, date: { gte: start } },
+      select: { amount: true, category: true, date: true },
+    }),
+    db.importedMovement.findMany({
+      where: {
+        userId,
+        status: "pending",
+        occurredAt: { gte: start },
+      },
+    }),
+    db.category.findMany({
+      where: { OR: [{ userId }, { isDefault: true }] },
+      select: { slug: true, name: true, type: true },
+    }),
+    db.recurringTransaction.findMany({ where: { userId } }),
+    db.debt.findMany({
+      where: { userId },
+      orderBy: { purchasedAt: "desc" },
+      take: 100,
+    }),
+    db.ingestToken.count({ where: { userId, lastUsedAt: { not: null } } }),
+    getSalaryMonth(userId, now.year, now.month),
+  ]);
 
   const info = new Map(categories.map((c) => [c.slug, c]));
   const buckets: Record<string, Bucket> = salary.profile.buckets;
@@ -146,7 +153,7 @@ export async function getAdvisorData(userId: string) {
       plan,
       recurring: activeRecurring,
       recurringFixed: salary.fixedRecurring,
-      connected: !!token?.lastUsedAt || transactions.length > 0,
+      connected: connected > 0 || transactions.length > 0,
     }),
   };
 }

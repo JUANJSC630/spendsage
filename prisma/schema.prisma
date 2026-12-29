@@ -157,6 +157,7 @@ model ImportedMovement {
   id            String   @id @default(uuid())
   userId        String
   externalId    String
+  connectionId  String?
   source        String // davivienda | nequi | pse
   direction     String // in | out
   amount        Decimal  @db.Decimal(14, 2)
@@ -187,13 +188,18 @@ model MerchantRule {
   @@unique([userId, merchant])
 }
 
+/// Un correo conectado. Cada persona puede tener varios
 model IngestToken {
-  userId       String    @id
+  id           String    @id @default(uuid())
+  userId       String
+  account      String? // dirección que informa el script
   tokenHash    String    @unique
   createdAt    DateTime  @default(now())
   lastUsedAt   DateTime?
   lastReportAt DateTime? // último informe semanal enviado
   unreadable   Int       @default(0) // correos sin leer en la última sincronización
+
+  @@index([userId])
 }
 
 model IncomeProfile {
@@ -215,13 +221,14 @@ model IncomeProfile {
 }
 
 model UsdEvent {
-  id         String   @id @default(uuid())
-  userId     String
-  externalId String
-  kind       String // payment (USD) | withdrawal (COP)
-  amount     Decimal  @db.Decimal(14, 2)
-  occurredAt DateTime
-  createdAt  DateTime @default(now())
+  id           String   @id @default(uuid())
+  userId       String
+  externalId   String
+  connectionId String?
+  kind         String // payment (USD) | withdrawal (COP)
+  amount       Decimal  @db.Decimal(14, 2)
+  occurredAt   DateTime
+  createdAt    DateTime @default(now())
 
   @@unique([userId, externalId])
   @@index([userId, occurredAt])
@@ -239,6 +246,7 @@ model Debt {
   id           String    @id @default(uuid())
   userId       String
   externalId   String
+  connectionId String?
   lender       String // Addi | Sistecrédito | Nu
   store        String
   reference    String? // número de crédito
@@ -260,12 +268,13 @@ model Debt {
 
 /// Pago a un crédito. La clave evita sumarlo dos veces si el correo se reenvía
 model DebtPayment {
-  id         String   @id @default(uuid())
-  userId     String
-  externalId String
-  reference  String
-  capital    Decimal  @db.Decimal(14, 2)
-  paidAt     DateTime
+  id           String   @id @default(uuid())
+  userId       String
+  externalId   String
+  connectionId String?
+  reference    String
+  capital      Decimal  @db.Decimal(14, 2)
+  paidAt       DateTime
 
   @@unique([userId, externalId])
   @@index([userId, reference])
